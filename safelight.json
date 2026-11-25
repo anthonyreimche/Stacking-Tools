@@ -1,0 +1,29 @@
+{
+  "id": "com.safelight.stacking-tools",
+  "name": "Stacking Tools",
+  "version": "2.7.2",
+  "description": "Focus stacking, HDR exposure merge and panorama stitching for SafeLight. Align and combine a multi-selection into a single high-quality image — Laplacian-pyramid focus fusion, Mertens exposure fusion / Debevec radiance HDR, and feature-based panorama stitching with multi-band blending — written back to your library as a 16-bit TIFF. Runs entirely on your machine (bundled OpenCV, no uploads).",
+  "author": "Anthony Reimche",
+  "main": "dist/index.js",
+  "categories": [
+    "Library"
+  ],
+  "keywords": [
+    "focus stacking",
+    "focus stack",
+    "hdr",
+    "exposure fusion",
+    "exposure blending",
+    "bracketing",
+    "panorama",
+    "stitching",
+    "stitch",
+    "align",
+    "merge",
+    "macro",
+    "landscape",
+    "opencv"
+  ],
+  "license": "MIT",
+  "minAppVersion": "3.2.7"
+}
