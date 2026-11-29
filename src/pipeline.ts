@@ -30,7 +30,7 @@ import {
   type StackOptions,
 } from "./plan.ts";
 import { type StackMode, naturalCompare } from "./naming.ts";
-import { shutterToSeconds, exposureFromExif, clamp, tick } from "./util.ts";
+import { exposureFromExif, clamp, tick } from "./util.ts";
 import { freeAll } from "./mem.ts";
 
 /** One source frame, reduced to what the algorithms need — postMessage-safe. */
@@ -40,8 +40,8 @@ export interface StackInput {
   blob: Blob;
   /** Source filename — panorama capture order and output naming. */
   filename: string;
-  /** EXIF exposure time string (e.g. "1/250") — radiance HDR, exposure comp. */
-  shutterSpeed?: string;
+  /** Exposure time in seconds (api.library.shutterSeconds) — radiance HDR, exposure comp. */
+  shutterSeconds?: number;
   /** EXIF aperture (f-number) — exposure compensation. */
   aperture?: number;
   /** EXIF ISO — exposure compensation. */
@@ -175,7 +175,7 @@ export async function runStack(
         width: workW,
         height: workH,
         focal35: input.focal35,
-        exposure: exposureFromExif(input.shutterSpeed, input.aperture, input.iso) ?? undefined,
+        exposure: exposureFromExif(input.shutterSeconds, input.aperture, input.iso) ?? undefined,
         decodeRows: (sy, sh) => io.decodeRows(input, sy, sh, workW, workH),
         decodeSmall: (edge) => io.decodeSmall(input, edge),
       };
@@ -218,7 +218,7 @@ export async function runStack(
     const frames = await decodeFrames(cv, ordered, opts.mode, opts.processingLongEdge, onProgress);
     try {
       if (opts.mode === "hdr") {
-        const exposureTimes = ordered.map((i) => shutterToSeconds(i.shutterSpeed));
+        const exposureTimes = ordered.map((i) => i.shutterSeconds ?? null);
         hero = await hdrMerge(cv, frames, {
           align: opts.hdrAlign,
           method: opts.hdrMethod,
@@ -231,7 +231,7 @@ export async function runStack(
       } else {
         // EXIF exposure ratios to the median frame — exact AE-sweep compensation
         // when every frame carries full exposure EXIF.
-        const expos = ordered.map((i) => exposureFromExif(i.shutterSpeed, i.aperture, i.iso));
+        const expos = ordered.map((i) => exposureFromExif(i.shutterSeconds, i.aperture, i.iso));
         let exposureGains: number[] | undefined;
         if (expos.every((e): e is number => e != null && e > 0)) {
           const sorted = [...expos].sort((a, b) => a - b);

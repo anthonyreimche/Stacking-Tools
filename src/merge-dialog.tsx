@@ -22,6 +22,7 @@ import {
   validateSelection,
   summarizeRenders,
   renderSources,
+  stackInputs,
   PROCESSING_PRESETS,
   longEdgeForPreset,
   type StackOptions,
@@ -143,16 +144,7 @@ export function createMergeDialog(ctx: MergeDialogContext): MergeDialogHandle {
     );
     const { usable, error, note } = summarizeRenders(photos, rendered);
     if (error) throw new Error(error);
-    const inputs: StackInput[] = usable.map((r) => ({
-      blob: r.blob,
-      filename: r.photo.filename,
-      shutterSpeed: r.photo.exif?.shutterSpeed as string | undefined,
-      aperture: r.photo.exif?.aperture as number | undefined,
-      iso: r.photo.exif?.iso as number | undefined,
-      focal35: r.photo.exif?.focalLength35mm as number | undefined,
-      width: r.width || r.photo.width || 0,
-      height: r.height || r.photo.height || 0,
-    }));
+    const inputs = stackInputs(usable, (exif) => api.library.shutterSeconds(exif));
     sources = { key, inputs, note };
     store.getState().patch({ sourceNote: note });
     return inputs;
@@ -212,7 +204,7 @@ export function createMergeDialog(ctx: MergeDialogContext): MergeDialogHandle {
     }
     // A clear shutter-speed spread reads as a bracket — preselect HDR, the same
     // scent Lightroom picks up. Otherwise the last-used mode stands.
-    const suggested = suggestMode(photos.map((p) => p.exif?.shutterSpeed as string | undefined));
+    const suggested = suggestMode(photos.map((p) => api.library.shutterSeconds(p.exif)));
     if (suggested && ctx.readOptions().mode !== suggested) ctx.setOption("mode", suggested);
     api.navigation.goTo("library"); // the dialogue host lives in the Library chrome
     store.getState().patch({ open: true, photos, previewError: null, sourceNote: null });

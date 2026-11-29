@@ -8,6 +8,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { shutterSeconds } from "./test-support/shutter-seconds.ts";
 
 interface Element {
   type: unknown;
@@ -90,13 +91,13 @@ class FakeWorker {
   }
 }
 
-function fakeHost() {
+function fakeHost(exif: Record<string, Record<string, unknown>> = {}) {
   const registered: Registered = { slots: [], menus: [] };
   const notices: Notice[] = [];
   const escapes: (() => void)[] = [];
   const cleanups: (() => void)[] = [];
   const settings = new Map<string, unknown>();
-  const photos = ["b", "a"].map((id) => ({ id, filename: `IMG_${id}.jpg`, exif: {}, width: 40, height: 30 }));
+  const photos = ["b", "a"].map((id) => ({ id, filename: `IMG_${id}.jpg`, exif: exif[id] ?? {}, width: 40, height: 30 }));
   const component = (name: string) => {
     const c = (props: Record<string, unknown>) => ({ type: name, props, children: [] });
     return c;
@@ -123,6 +124,7 @@ function fakeHost() {
       onChange: () => () => undefined,
     },
     navigation: { goTo: () => undefined },
+    library: { shutterSeconds },
     export: {
       renderPhotos: async (list: typeof photos) => list.map((photo) => ({ photo, blob: new Blob(["x"]), width: 40, height: 30 })),
     },
@@ -149,7 +151,7 @@ function fakeHost() {
     registerKeybinding: () => undefined,
     registerSettings: () => undefined,
   };
-  return { api, registered, notices, escapes, cleanups };
+  return { api, registered, notices, escapes, cleanups, settings };
 }
 
 /** The dialogue the slot shows now: its host's element, run once, or null. */
@@ -196,6 +198,15 @@ test("starts the OpenCV worker and loads OpenCV from the extension's asset URLs,
   assert.equal(FakeWorker.made[0].posted[0].vendorUrl, ASSET("dist/vendor/opencv.js"));
   ext.deactivate();
   assert.equal(FakeWorker.made[0].terminated, true);
+});
+
+test("a shutter ladder read through Safelight preselects HDR", async () => {
+  const host = fakeHost({ a: { shutterSpeed: "1/1000" }, b: { shutterSpeed: "1/60" } });
+  ext.activate(host.api);
+  host.registered.menus[0].onClick(["a", "b"]);
+  assert.equal(host.settings.get("mode"), "hdr");
+  await turns();
+  ext.deactivate();
 });
 
 test("the merge dialogue closes on Escape through core's Escape order, and gives the key back when it goes", async () => {

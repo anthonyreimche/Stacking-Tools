@@ -216,21 +216,6 @@ async function addStackedPhoto(api2, sources, result, mode) {
   return { ok: true, filename, id: record.id };
 }
 
-// src/util.ts
-function shutterToSeconds(s) {
-  if (!s) return null;
-  const str = String(s).trim().replace(/\s*s(ec)?$/i, "");
-  if (str.includes("/")) {
-    const [a, b] = str.split("/");
-    const num = Number(a);
-    const den = Number(b);
-    if (isFinite(num) && isFinite(den) && den !== 0) return num / den;
-    return null;
-  }
-  const v = Number(str);
-  return isFinite(v) && v > 0 ? v : null;
-}
-
 // src/plan.ts
 var DEFAULT_OPTIONS = {
   mode: "focus",
@@ -295,6 +280,18 @@ function summarizeRenders(selected, rendered) {
     note: skipped.length > 0 ? `Using ${counts} photos; could not render ${nameList(skipped)}.` : null
   };
 }
+function stackInputs(usable, shutterSeconds) {
+  return usable.map((r) => ({
+    blob: r.blob,
+    filename: r.photo.filename,
+    shutterSeconds: shutterSeconds(r.photo.exif) ?? void 0,
+    aperture: r.photo.exif.aperture,
+    iso: r.photo.exif.iso,
+    focal35: r.photo.exif.focalLength35mm,
+    width: r.width || r.photo.width || 0,
+    height: r.height || r.photo.height || 0
+  }));
+}
 function sourceRenderSettings(longEdge) {
   return {
     format: "image/png",
@@ -311,8 +308,8 @@ function renderSources(exportApi, photos, longEdge, onProgress) {
 }
 var PREVIEW_SOURCE_EDGE = 1600;
 var PREVIEW_WORK_EDGE = 1100;
-function suggestMode(shutterSpeeds) {
-  const secs = shutterSpeeds.map(shutterToSeconds).filter((s) => s != null && s > 0);
+function suggestMode(shutterSeconds) {
+  const secs = shutterSeconds.filter((s) => s != null && s > 0);
   if (secs.length < 2) return null;
   const spread = Math.max(...secs) / Math.min(...secs);
   return spread >= 1.5 ? "hdr" : null;
@@ -378,16 +375,7 @@ function createMergeDialog(ctx) {
     );
     const { usable, error, note } = summarizeRenders(photos, rendered);
     if (error) throw new Error(error);
-    const inputs = usable.map((r) => ({
-      blob: r.blob,
-      filename: r.photo.filename,
-      shutterSpeed: r.photo.exif?.shutterSpeed,
-      aperture: r.photo.exif?.aperture,
-      iso: r.photo.exif?.iso,
-      focal35: r.photo.exif?.focalLength35mm,
-      width: r.width || r.photo.width || 0,
-      height: r.height || r.photo.height || 0
-    }));
+    const inputs = stackInputs(usable, (exif) => api2.library.shutterSeconds(exif));
     sources = { key, inputs, note };
     store2.getState().patch({ sourceNote: note });
     return inputs;
@@ -439,7 +427,7 @@ function createMergeDialog(ctx) {
       api2.ui.notify({ message: err, tone: "error" });
       return;
     }
-    const suggested = suggestMode(photos.map((p) => p.exif?.shutterSpeed));
+    const suggested = suggestMode(photos.map((p) => api2.library.shutterSeconds(p.exif)));
     if (suggested && ctx.readOptions().mode !== suggested) ctx.setOption("mode", suggested);
     api2.navigation.goTo("library");
     store2.getState().patch({ open: true, photos, previewError: null, sourceNote: null });
@@ -762,16 +750,7 @@ async function run(mode, photos) {
     const { usable, error, note } = summarizeRenders(selected, rendered);
     if (error) throw new Error(error);
     const sourcePhotos = usable.map((r) => r.photo);
-    const inputs = usable.map((r) => ({
-      blob: r.blob,
-      filename: r.photo.filename,
-      shutterSpeed: r.photo.exif?.shutterSpeed,
-      aperture: r.photo.exif?.aperture,
-      iso: r.photo.exif?.iso,
-      focal35: r.photo.exif?.focalLength35mm,
-      width: r.width || r.photo.width || 0,
-      height: r.height || r.photo.height || 0
-    }));
+    const inputs = stackInputs(usable, (exif) => api.library.shutterSeconds(exif));
     const result = await enqueueMerge(() => runInWorker(inputs, opts, progress));
     const added = await addStackedPhoto(api, sourcePhotos, result, mode);
     if (!added.ok) throw new Error(added.reason ?? "Failed to save the result.");

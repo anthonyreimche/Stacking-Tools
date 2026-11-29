@@ -15,6 +15,7 @@ import {
   longEdgeForPreset,
   summarizeRenders,
   renderSources,
+  stackInputs,
   validateSelection,
   type StackOptions,
 } from "./plan.ts";
@@ -301,16 +302,7 @@ async function run(mode: StackMode, photos?: CatalogPhoto[]): Promise<void> {
     // records stay here for the catalogue write. Rendered dimensions feed the
     // memory preflight.
     const sourcePhotos = usable.map((r) => r.photo);
-    const inputs: StackInput[] = usable.map((r) => ({
-      blob: r.blob,
-      filename: r.photo.filename,
-      shutterSpeed: r.photo.exif?.shutterSpeed as string | undefined,
-      aperture: r.photo.exif?.aperture as number | undefined,
-      iso: r.photo.exif?.iso as number | undefined,
-      focal35: r.photo.exif?.focalLength35mm as number | undefined,
-      width: r.width || r.photo.width || 0,
-      height: r.height || r.photo.height || 0,
-    }));
+    const inputs = stackInputs(usable, (exif) => api.library.shutterSeconds(exif));
 
     const result = await enqueueMerge(() => runInWorker(inputs, opts, progress));
     const added = await addStackedPhoto(api, sourcePhotos, result, mode);

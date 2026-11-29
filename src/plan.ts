@@ -2,12 +2,12 @@
 // handling is unit-tested in Node.
 
 import type { OutputFormat } from "./io.ts";
-import type { CatalogPhoto, ExportProgress, RenderedPhoto } from "./safelight.ts";
+import type { CatalogPhoto, ExifData, ExportProgress, RenderedPhoto } from "./safelight.ts";
+import type { StackInput } from "./pipeline.ts";
 import { type StackMode, MODE_LABEL } from "./naming.ts";
 import type { FocusMethod } from "./focus.ts";
 import type { DeghostLevel, HdrMethod, ToneMapper } from "./hdr.ts";
 import type { PanoBlend } from "./pano.ts";
-import { shutterToSeconds } from "./util.ts";
 
 export type PanoProjection = "auto" | "cylindrical" | "planar";
 export type FeatureDensity = "normal" | "high" | "veryhigh";
@@ -154,6 +154,25 @@ export function summarizeRenders<R extends RenderedSource>(
   };
 }
 
+/** The worker's view of each usable render: only cloneable fields, the shutter
+ *  in seconds as Safelight reads it, and the rendered size (the photo's when
+ *  the renderer gave none) for the memory preflight. */
+export function stackInputs(
+  usable: (RenderedPhoto & { blob: Blob })[],
+  shutterSeconds: (exif: Pick<ExifData, "shutterSpeed">) => number | null,
+): StackInput[] {
+  return usable.map((r) => ({
+    blob: r.blob,
+    filename: r.photo.filename,
+    shutterSeconds: shutterSeconds(r.photo.exif) ?? undefined,
+    aperture: r.photo.exif.aperture,
+    iso: r.photo.exif.iso,
+    focal35: r.photo.exif.focalLength35mm,
+    width: r.width || r.photo.width || 0,
+    height: r.height || r.photo.height || 0,
+  }));
+}
+
 /** Render settings for a merge's sources: 16-bit PNG, so the merges see every
  *  bit the develop pipeline produces, at the long edge the merge works at
  *  (null = original size), since nothing past it is used. Everything the
@@ -209,10 +228,8 @@ export const PREVIEW_WORK_EDGE = 1100;
 /** Suggest a merge mode from the frames' EXIF: a real spread of shutter speeds
  *  reads as an exposure bracket → HDR. Identical exposures can't distinguish a
  *  focus ramp from a panorama, so the caller keeps its current mode. */
-export function suggestMode(shutterSpeeds: (string | undefined)[]): StackMode | null {
-  const secs = shutterSpeeds
-    .map(shutterToSeconds)
-    .filter((s): s is number => s != null && s > 0);
+export function suggestMode(shutterSeconds: (number | null)[]): StackMode | null {
+  const secs = shutterSeconds.filter((s): s is number => s != null && s > 0);
   if (secs.length < 2) return null;
   const spread = Math.max(...secs) / Math.min(...secs);
   return spread >= 1.5 ? "hdr" : null;

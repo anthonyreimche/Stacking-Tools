@@ -689,24 +689,10 @@
   function clamp(v, lo, hi) {
     return v < lo ? lo : v > hi ? hi : v;
   }
-  function shutterToSeconds(s) {
-    if (!s) return null;
-    const str = String(s).trim().replace(/\s*s(ec)?$/i, "");
-    if (str.includes("/")) {
-      const [a, b] = str.split("/");
-      const num = Number(a);
-      const den = Number(b);
-      if (isFinite(num) && isFinite(den) && den !== 0) return num / den;
-      return null;
-    }
-    const v = Number(str);
-    return isFinite(v) && v > 0 ? v : null;
-  }
   var EXPOSURE_GAMMA = 2.2;
-  function exposureFromExif(shutter, aperture, iso) {
-    const t = shutterToSeconds(shutter);
-    if (t == null || !aperture || !iso || aperture <= 0 || iso <= 0) return null;
-    return t * (iso / 100) / (aperture * aperture);
+  function exposureFromExif(seconds, aperture, iso) {
+    if (seconds == null || seconds <= 0 || !aperture || !iso || aperture <= 0 || iso <= 0) return null;
+    return seconds * (iso / 100) / (aperture * aperture);
   }
 
   // src/focus.ts
@@ -3571,7 +3557,7 @@
           width: workW,
           height: workH,
           focal35: input.focal35,
-          exposure: exposureFromExif(input.shutterSpeed, input.aperture, input.iso) ?? void 0,
+          exposure: exposureFromExif(input.shutterSeconds, input.aperture, input.iso) ?? void 0,
           decodeRows: (sy, sh) => io.decodeRows(input, sy, sh, workW, workH),
           decodeSmall: (edge) => io.decodeSmall(input, edge)
         };
@@ -3610,7 +3596,7 @@
       const frames = await decodeFrames(cv, ordered, opts.mode, opts.processingLongEdge, onProgress);
       try {
         if (opts.mode === "hdr") {
-          const exposureTimes = ordered.map((i) => shutterToSeconds(i.shutterSpeed));
+          const exposureTimes = ordered.map((i) => i.shutterSeconds ?? null);
           hero = await hdrMerge(cv, frames, {
             align: opts.hdrAlign,
             method: opts.hdrMethod,
@@ -3622,7 +3608,7 @@
             onProgress: stageProgress
           });
         } else {
-          const expos = ordered.map((i) => exposureFromExif(i.shutterSpeed, i.aperture, i.iso));
+          const expos = ordered.map((i) => exposureFromExif(i.shutterSeconds, i.aperture, i.iso));
           let exposureGains;
           if (expos.every((e) => e != null && e > 0)) {
             const sorted = [...expos].sort((a, b) => a - b);

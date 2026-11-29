@@ -10,8 +10,10 @@ import {
   PROCESSING_PRESETS,
   sourceRenderSettings,
   renderSources,
+  stackInputs,
 } from "./plan.ts";
-import { shutterToSeconds } from "./util.ts";
+import { exposureFromExif } from "./util.ts";
+import { shutterSeconds } from "./test-support/shutter-seconds.ts";
 
 test("validateSelection needs 2+ photos", () => {
   assert.match(validateSelection("focus", 1) ?? "", /at least 2/);
@@ -85,14 +87,14 @@ test("defaults are sane", () => {
 
 test("suggestMode reads a shutter-speed spread as an exposure bracket", () => {
   // A ±2 EV bracket → HDR.
-  assert.equal(suggestMode(["1/1000", "1/250", "1/60"]), "hdr");
+  assert.equal(suggestMode([1 / 1000, 1 / 250, 1 / 60]), "hdr");
   // Identical exposures could be a focus ramp or a panorama — no call to make.
-  assert.equal(suggestMode(["1/250", "1/250", "1/250"]), null);
+  assert.equal(suggestMode([1 / 250, 1 / 250, 1 / 250]), null);
   // Sub-half-stop drift (auto-exposure wobble on a pano sweep) is not a bracket.
-  assert.equal(suggestMode(["1/250", "1/280"]), null);
+  assert.equal(suggestMode([1 / 250, 1 / 280]), null);
   // Missing EXIF stays neutral.
-  assert.equal(suggestMode([undefined, undefined]), null);
-  assert.equal(suggestMode(["1/250"]), null);
+  assert.equal(suggestMode([null, null]), null);
+  assert.equal(suggestMode([1 / 250, null]), null);
 });
 
 test("preflightMemory passes reasonable runs and rejects doomed ones", async () => {
@@ -177,12 +179,32 @@ test("sources render without the user's export processors, so a watermark isn't 
   assert.deepEqual(calls, [{ settings: sourceRenderSettings(4000), options: { processors: false } }]);
 });
 
-test("shutterToSeconds parses EXIF exposure strings", () => {
-  assert.equal(shutterToSeconds("1/250"), 1 / 250);
-  assert.equal(shutterToSeconds("0.5"), 0.5);
-  assert.equal(shutterToSeconds("2"), 2);
-  assert.equal(shutterToSeconds("1/1.6"), 1 / 1.6);
-  assert.equal(shutterToSeconds("1/250 s"), 1 / 250);
-  assert.equal(shutterToSeconds(undefined), null);
-  assert.equal(shutterToSeconds("bogus"), null);
+test("exposureFromExif is t·ISO/100/N², null when EXIF is incomplete", () => {
+  assert.equal(exposureFromExif(1 / 250, 4, 400), (1 / 250) * 4 / 16);
+  assert.equal(exposureFromExif(2, 1, 100), 2);
+  assert.equal(exposureFromExif(null, 4, 400), null);
+  assert.equal(exposureFromExif(1 / 250, undefined, 400), null);
+  assert.equal(exposureFromExif(1 / 250, 4, 0), null);
+});
+
+test("stackInputs takes each frame's shutter seconds from Safelight's reading", () => {
+  const photo = (id: string, exif: Record<string, unknown>) =>
+    ({ id, filename: `${id}.ARW`, width: 6000, height: 4000, exif }) as never;
+  const blob = new Blob(["x"]);
+  const asked: unknown[] = [];
+  const inputs = stackInputs(
+    [
+      { photo: photo("a", { shutterSpeed: "1/250", aperture: 8, iso: 100, focalLength35mm: 24 }), blob, width: 1600, height: 1067 },
+      { photo: photo("b", {}), blob, width: 0, height: 0 },
+    ],
+    (exif) => {
+      asked.push(exif.shutterSpeed);
+      return shutterSeconds(exif);
+    },
+  );
+  assert.deepEqual(asked, ["1/250", undefined]);
+  assert.deepEqual(inputs, [
+    { blob, filename: "a.ARW", shutterSeconds: 1 / 250, aperture: 8, iso: 100, focal35: 24, width: 1600, height: 1067 },
+    { blob, filename: "b.ARW", shutterSeconds: undefined, aperture: undefined, iso: undefined, focal35: undefined, width: 6000, height: 4000 },
+  ]);
 });
