@@ -1,18 +1,19 @@
-// Merge preview dialogue — the Lightroom-style workflow: pick frames, see a fast
-// low-resolution merge of them immediately, tune the options against that live
-// preview, then commit the full-resolution merge as a background run.
+// Merge preview dialogue: pick frames, see a fast low-resolution merge of them
+// immediately, tune the options against that live preview, then commit the
+// full-resolution merge as a background run.
 //
-// The dialogue is hosted by a "library-toolbar" slot component (always mounted
-// while the Library is on screen) rendering a fixed-inset overlay, the same shape
-// core dialogues use. Styled with inline styles + theme CSS vars — runtime-loaded
-// bundles aren't Tailwind-scanned. The photo set is LOCKED when the dialogue opens;
-// changing the grid selection mid-preview doesn't change what merges.
+// The dialogue is the content of a core window (api.registerWindow), which owns
+// the scrim, titlebar, close button, Escape and size. Styled with inline styles +
+// theme CSS vars — runtime-loaded bundles aren't Tailwind-scanned. The photo set
+// is LOCKED when the dialogue opens; changing the grid selection mid-preview
+// doesn't change what merges.
 //
 // Preview pipeline: sources render once per open at PREVIEW_SOURCE_EDGE through
 // the normal develop pipeline, then every option change re-runs the merge in the
 // shared worker at PREVIEW_WORK_EDGE (seconds, not minutes). A sequence ticket
 // drops stale results; option changes while a preview is computing re-queue.
 
+import type { ReactElement, ReactNode } from "react";
 import type { SafelightAPI, CatalogPhoto } from "./safelight.ts";
 import type { StackInput, StackResult } from "./pipeline.ts";
 import {
@@ -24,18 +25,17 @@ import {
   renderSources,
   stackInputs,
   PROCESSING_PRESETS,
-  longEdgeForPreset,
   type StackOptions,
 } from "./plan.ts";
 import { MODE_LABEL, type StackMode } from "./naming.ts";
+import { h } from "./h.ts";
 
 type CSS = { [k: string]: string | number };
 
 export interface MergeDialogContext {
   api: SafelightAPI;
   /** The app's React instance (api.react). */
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  react: any;
+  react: SafelightAPI["react"];
   readOptions(): StackOptions;
   setOption(key: string, value: unknown): void;
   /** Photos for the given ids (or the current selection), in merge order. */
@@ -50,10 +50,10 @@ export interface MergeDialogContext {
   commitMerge(mode: StackMode, photos: CatalogPhoto[]): void;
   /** True while a full merge run is underway (Merge button disables). */
   isRunBusy(): boolean;
-  /** Selection thumbnail strip, shared with the panel. */
-  SelectionStrip: (props: { photos: CatalogPhoto[] }) => unknown;
-  /** Per-mode option fields, shared with the panel. */
-  renderModeOptions(set: (k: string, v: unknown) => void, selCount: number): unknown[];
+  /** Selection thumbnail strip. */
+  SelectionStrip: (props: { photos: CatalogPhoto[] }) => ReactElement;
+  /** Per-mode option fields. */
+  renderModeOptions(set: (k: string, v: unknown) => void, selCount: number): ReactNode[];
 }
 
 interface DialogState {
@@ -72,24 +72,23 @@ interface DialogState {
 }
 
 const S: Record<string, CSS> = {
-  backdrop: { position: "fixed", inset: 0, zIndex: 900, display: "flex", alignItems: "center", justifyContent: "center", background: "rgba(0,0,0,0.5)" },
-  card: { display: "flex", width: "min(94vw, 1040px)", height: "min(90vh, 720px)", borderRadius: "8px", border: "1px solid var(--color-border)", background: "var(--color-surface-1)", boxShadow: "0 12px 48px rgba(0,0,0,0.5)", overflow: "hidden" },
-  previewPane: { flex: 1, minWidth: 0, display: "flex", alignItems: "center", justifyContent: "center", position: "relative", background: "var(--color-surface-0, #161616)" },
+  root: { display: "flex", flex: 1, minHeight: 0, minWidth: 0 },
+  previewPane: { flex: 1, minWidth: 0, display: "flex", alignItems: "center", justifyContent: "center", position: "relative", background: "var(--color-surface-0)" },
   previewImg: { maxWidth: "100%", maxHeight: "100%", objectFit: "contain", display: "block" },
   previewOverlay: { position: "absolute", inset: 0, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: "10px", background: "rgba(0,0,0,0.45)", padding: "24px", textAlign: "center" },
   overlayMsg: { fontSize: "11px", color: "#eee", maxWidth: "360px", lineHeight: 1.5 },
   overlayBar: { width: "240px" },
   sidebar: { width: "280px", flexShrink: 0, display: "flex", flexDirection: "column", borderLeft: "1px solid var(--color-border)", fontSize: "11px", color: "var(--color-text-primary)" },
   sideScroll: { flex: 1, minHeight: 0, overflowY: "auto", padding: "12px", display: "flex", flexDirection: "column", gap: "10px" },
-  sideTitle: { fontSize: "13px", fontWeight: 600 },
-  sideCount: { fontSize: "10px", color: "var(--color-text-secondary)" },
   footer: { display: "flex", gap: "8px", padding: "12px", borderTop: "1px solid var(--color-border)" },
-  error: { fontSize: "10px", lineHeight: 1.45, color: "var(--color-flag-reject, #e06666)" },
+  error: { lineHeight: 1.45, color: "var(--color-label-red)" },
 };
 
+export const MERGE_WINDOW_ID = "com.safelight.stacking-tools.merge";
+
 export interface MergeDialogHandle {
-  /** The slot component hosting the dialogue overlay. */
-  MergeDialogHost: () => unknown;
+  /** The merge window's content (api.registerWindow). */
+  MergeWindowContent: () => ReactElement;
   /** Open for the given photo ids (or the current selection). */
   openMergeDialog(ids?: string[]): void;
   /** Drop any object URL and pending preview (extension deactivate). */
@@ -98,11 +97,8 @@ export interface MergeDialogHandle {
 
 export function createMergeDialog(ctx: MergeDialogContext): MergeDialogHandle {
   const { api, react: React } = ctx;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const h = (type: any, props?: any, ...children: any[]): any =>
-    React.createElement(type, props, ...children);
 
-  const store = api.stores.create<DialogState>((set: (p: Partial<DialogState>) => void) => ({
+  const store = api.stores.create<DialogState>((set) => ({
     open: false,
     photos: [],
     previewUrl: null,
@@ -187,12 +183,16 @@ export function createMergeDialog(ctx: MergeDialogContext): MergeDialogHandle {
     schedulePreview();
   };
 
-  function close(): void {
+  function cleanup(): void {
     seq++; // orphan any in-flight preview
     if (debounceTimer) clearTimeout(debounceTimer);
     setUrl(null);
     sources = null;
     store.getState().patch({ open: false, photos: [], previewError: null, sourceNote: null, previewBusy: false });
+  }
+
+  function close(): void {
+    api.windows.close(MERGE_WINDOW_ID);
   }
 
   function openMergeDialog(ids?: string[]): void {
@@ -206,8 +206,8 @@ export function createMergeDialog(ctx: MergeDialogContext): MergeDialogHandle {
     // scent Lightroom picks up. Otherwise the last-used mode stands.
     const suggested = suggestMode(photos.map((p) => api.library.shutterSeconds(p.exif)));
     if (suggested && ctx.readOptions().mode !== suggested) ctx.setOption("mode", suggested);
-    api.navigation.goTo("library"); // the dialogue host lives in the Library chrome
     store.getState().patch({ open: true, photos, previewError: null, sourceNote: null });
+    api.windows.open(MERGE_WINDOW_ID);
     schedulePreview(true);
   }
 
@@ -217,10 +217,10 @@ export function createMergeDialog(ctx: MergeDialogContext): MergeDialogHandle {
   // down interactive popovers (a dropdown would close the moment it opened).
   function PreviewOverlay() {
     const { ProgressBar } = api.ui;
-    const busy = store((s: DialogState) => s.previewBusy);
-    const msg = store((s: DialogState) => s.previewMsg);
-    const frac = store((s: DialogState) => s.previewFrac);
-    const error = store((s: DialogState) => s.previewError);
+    const busy = store((s) => s.previewBusy);
+    const msg = store((s) => s.previewMsg);
+    const frac = store((s) => s.previewFrac);
+    const error = store((s) => s.previewError);
     if (busy)
       return h(
         "div",
@@ -232,37 +232,38 @@ export function createMergeDialog(ctx: MergeDialogContext): MergeDialogHandle {
       return h(
         "div",
         { style: S.previewOverlay },
-        h("div", { style: { ...S.overlayMsg, color: "var(--color-flag-reject, #e06666)" } }, error),
-        h(
-          "div",
-          { style: S.overlayMsg },
-          "You can still merge — the full run uses more resolution and can succeed where the preview fails.",
-        ),
+        h("div", { style: { ...S.overlayMsg, color: "var(--color-label-red)" } }, error),
       );
     return null;
   }
 
   function PreviewImage() {
-    const url = store((s: DialogState) => s.previewUrl);
+    const url = store((s) => s.previewUrl);
     return url
       ? h("img", { src: url, style: S.previewImg, alt: "Merge preview", draggable: false })
       : null;
   }
 
-  function MergeDialog() {
+  function MergeWindowContent() {
     const { Button, SegmentedControl, Select, Field, Section } = api.ui;
     const { useState, useEffect } = React;
-    const photos: CatalogPhoto[] = store((s: DialogState) => s.photos);
-    const sourceNote: string | null = store((s: DialogState) => s.sourceNote);
+    const photos = store((s) => s.photos);
+    const sourceNote = store((s) => s.sourceNote);
+    const previewError = store((s) => s.previewError);
     const runBusy = ctx.isRunBusy();
 
     const [, setTick] = useState(0);
-    useEffect(() => api.settings.onChange(() => setTick((t: number) => t + 1)), []);
-    useEffect(() => api.ui.onEscape(close), []);
+    useEffect(() => api.settings.onChange(() => setTick((t) => t + 1)), []);
+    // Development builds mount the content twice; only a real close (the
+    // titlebar ✕, Escape, a click outside, Cancel or Merge) drops the preview.
+    useEffect(() => () => {
+      if (!api.windows.isOpen(MERGE_WINDOW_ID)) cleanup();
+    }, []);
 
     const opts = ctx.readOptions();
     const mode = opts.mode;
     const count = photos.length;
+    const run = `Run the full-resolution ${MODE_LABEL[mode].toLowerCase()}`;
 
     const merge = () => {
       close();
@@ -271,79 +272,68 @@ export function createMergeDialog(ctx: MergeDialogContext): MergeDialogHandle {
 
     return h(
       "div",
-      {
-        style: S.backdrop,
-        onClick: (e: MouseEvent) => {
-          if (e.target === e.currentTarget) close();
-        },
-      },
+      { style: S.root },
+      h("div", { style: S.previewPane }, h(PreviewImage, {}), h(PreviewOverlay, {})),
       h(
         "div",
-        { style: S.card },
-        h("div", { style: S.previewPane }, h(PreviewImage, {}), h(PreviewOverlay, {})),
+        { style: S.sidebar },
         h(
           "div",
-          { style: S.sidebar },
-          h(
-            "div",
-            { style: S.sideScroll },
-            h("div", { style: S.sideTitle }, `${MODE_LABEL[mode]} preview`),
-            h("div", { style: S.sideCount }, `${count} photos, in filename order`),
-            h(ctx.SelectionStrip, { photos }),
-            sourceNote ? h("div", { style: S.error }, sourceNote) : null,
-            h(SegmentedControl, {
-              value: mode,
-              onChange: (v: string) => setAndPreview("mode", v),
-              options: [
-                { value: "focus", label: "Focus" },
-                { value: "hdr", label: "HDR" },
-                { value: "pano", label: "Panorama" },
-              ],
-            }),
-            h(Section, { title: "Options" }, ...ctx.renderModeOptions(setAndPreview, count)),
-            h(Section, { title: "Output" },
-              h(Field, { label: "Format" },
-                h(Select, {
-                  value: opts.output,
-                  onChange: (v: string) => ctx.setOption("output", v), // output format doesn't change the preview
-                  options: [
-                    { value: "tiff16", label: "16-bit TIFF (best quality)" },
-                    { value: "png", label: "PNG (8-bit lossless)" },
-                    { value: "jpeg", label: "JPEG (smallest)" },
-                  ],
-                })),
-              h("div", { title: "The size the full merge runs at — the preview always runs small and fast." },
-                h(Field, { label: "Working resolution" },
-                  h(Select, {
-                    value: PROCESSING_PRESETS.find((p) => p.longEdge === opts.processingLongEdge)?.value ?? "4000",
-                    onChange: (v: string) => ctx.setOption("processing", v),
-                    options: PROCESSING_PRESETS.map((p) => ({ value: p.value, label: p.label })),
-                  }))),
-            ),
-            runBusy
-              ? h("div", { style: S.error }, "Another merge is still running — Merge is available when it finishes.")
-              : null,
+          { style: S.sideScroll },
+          h(Section, { title: `${count} photos` }, h(ctx.SelectionStrip, { photos })),
+          sourceNote ? h("div", { style: S.error }, sourceNote) : null,
+          h(SegmentedControl, {
+            value: mode,
+            onChange: (v: string) => setAndPreview("mode", v),
+            options: [
+              { value: "focus", label: "Focus" },
+              { value: "hdr", label: "HDR" },
+              { value: "pano", label: "Panorama" },
+            ],
+          }),
+          h(Section, { title: "Options" }, ...ctx.renderModeOptions(setAndPreview, count)),
+          h(Section, { title: "Output" },
+            h(Field, { label: "Format" },
+              h(Select, {
+                value: opts.output,
+                onChange: (v: string) => ctx.setOption("output", v), // output format doesn't change the preview
+                options: [
+                  { value: "tiff16", label: "16-bit TIFF (best quality)" },
+                  { value: "png", label: "PNG (8-bit lossless)" },
+                  { value: "jpeg", label: "JPEG (smallest)" },
+                ],
+              })),
+            h(Field, { label: "Working resolution" },
+              h(Select, {
+                title: "The size the full merge runs at — the preview always runs small and fast.",
+                value: PROCESSING_PRESETS.find((p) => p.longEdge === opts.processingLongEdge)?.value ?? "4000",
+                onChange: (v: string) => ctx.setOption("processing", v),
+                options: PROCESSING_PRESETS.map((p) => ({ value: p.value, label: p.label })),
+              })),
           ),
-          h(
-            "div",
-            { style: S.footer },
-            h(Button, { full: true, onClick: close }, "Cancel"),
-            h(Button, { variant: "primary", full: true, disabled: runBusy, onClick: merge, title: `Run the full-resolution ${MODE_LABEL[mode].toLowerCase()}` }, "Merge"),
-          ),
+          runBusy
+            ? h("div", { style: S.error }, "Another merge is still running — Merge is available when it finishes.")
+            : null,
+        ),
+        h(
+          "div",
+          { style: S.footer },
+          h(Button, { full: true, onClick: close }, "Cancel"),
+          h(Button, {
+            variant: "primary",
+            full: true,
+            disabled: runBusy,
+            onClick: merge,
+            title: previewError ? `${run} — it uses more resolution and can succeed where the preview failed` : run,
+          }, "Merge"),
         ),
       ),
     );
   }
 
-  function MergeDialogHost() {
-    const open = store((s: DialogState) => s.open);
-    if (!open) return null;
-    return h(MergeDialog, {});
-  }
-
   return {
-    MergeDialogHost,
+    MergeWindowContent,
     openMergeDialog,
-    disposeMergeDialog: () => close(),
+    disposeMergeDialog: cleanup,
   };
 }

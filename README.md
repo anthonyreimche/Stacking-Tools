@@ -161,8 +161,12 @@ Needs Safelight 3.2.9 (`api.library.shutterSeconds`, which reads each frame's sh
 
 ## Notes & limits
 
-- Panorama assumes a single row of frames with normal overlap; extreme wide-angle or
-  multi-row grids may not stitch cleanly.
+- Panorama assumes a single row of frames with normal overlap, panned side to side
+  or tilted up and down (floor to ceiling); extreme wide-angle or multi-row grids
+  may not stitch cleanly.
+- Frames shot on auto ISO or auto exposure are matched to one another, and the
+  whole panorama is set where no frame's highlights are pushed past white: a dark
+  part of the scene stays darker, with the 16-bit result's room to lift it.
 - Shoot panoramas without a polarizer and with the same develop settings on every
   frame: exposure, response and lens falloff are equalized automatically, but a
   polarizer's brightness gradient changes with the pan direction and no
@@ -185,4 +189,5 @@ npm run typecheck
 Stacking Tools is MIT-licensed (see [LICENSE](LICENSE)). It bundles
 [OpenCV](https://opencv.org/) via
 [`@techstark/opencv-js`](https://github.com/TechStark/opencv-js) (Apache-2.0) for the
-alignment and blending primitives.
+alignment and blending primitives; its licence is in
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md), which ships with every release.

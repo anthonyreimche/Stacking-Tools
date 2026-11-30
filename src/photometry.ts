@@ -75,6 +75,9 @@ const CURVATURE_RANGE: [number, number] = [-0.5, 0.5];
 /** The corner can never be darker than this fraction of the centre. */
 const VIGNETTE_FLOOR = 0.25;
 const CHANNEL_GAIN_RANGE: [number, number] = [0.8, 1.25];
+/** A frame's white lifted by less than this (log, about one level) is fit
+ *  noise, not exposure. */
+const LIFT_TOLERANCE = 0.004;
 
 const clampTo = (v: number, [lo, hi]: [number, number]): number => (v < lo ? lo : v > hi ? hi : v);
 
@@ -116,19 +119,27 @@ function solveDense(m: Float64Array, n: number): Float64Array | null {
 }
 
 /** Fit the per-frame luma curves (reference pinned to identity) and the shared
- *  vignetting to the overlap samples. The residual is linear in every
- *  parameter, so each pass is one weighted least-squares solve; the passes
- *  only re-weight — Huber against noise and, once the fit has settled, gross
- *  outliers (moving subjects, misregistered edges) dropped. `initGain` seeds
- *  each frame's exposure (the scalar estimator's gamma-space multipliers). */
+ *  vignetting to the overlap samples, as a total-least-squares fit solved by
+ *  Gauss–Newton; the passes also re-weight — Huber against noise and, once
+ *  the fit has settled, gross outliers (moving subjects, misregistered
+ *  edges) dropped. `initGain` seeds each frame's exposure (the scalar
+ *  estimator's gamma-space multipliers). `exifGain`, the same multipliers
+ *  from the camera's exposure record, seeds it instead when every frame has
+ *  one: an overlap's median is the content it happens to hold (a trunk near
+ *  the lens, swung through by parallax, can fill most of it), while the
+ *  record is what the camera did. Outliers are then judged against what the
+ *  camera did, and clean overlaps still move the fit wherever they agree
+ *  (a develop edit the record can't show). */
 export function fitPhotometry(
   samples: PhotoSample[],
   n: number,
   mid: number,
   initGain: number[],
+  exifGain?: (number | null)[],
 ): PhotometricModel {
+  const seed = exifGain && exifGain.length === n && exifGain.every((g) => g != null && g > 0) ? (exifGain as number[]) : initGain;
   const curves: LumaCurve[] = Array.from({ length: n }, (_, i) => ({
-    a: X0 + (i === mid ? 0 : Math.log(Math.max(1e-3, initGain[i] ?? 1))),
+    a: X0 + (i === mid ? 0 : Math.log(Math.max(1e-3, seed[i] ?? 1))),
     b: 1,
     c: 0,
   }));
@@ -156,25 +167,50 @@ export function fitPhotometry(
     return ae > HUBER_LOG ? HUBER_LOG / ae : 1;
   };
 
+  // Both lumas of a sample are noisy: a match never lands on quite the same
+  // scene point (swaying leaves, parallax). Least squares on the plain
+  // difference e = f_i(x) − f_j(y) then rewards flattening every curve away
+  // from the reference (flatter curves, smaller differences), and the
+  // attenuation compounds frame by frame along the row. So each residual is
+  // measured in the slopes it was mapped through, s = √((f_i′² + f_j′²)/2):
+  // a total-least-squares fit, solved by Gauss–Newton since s moves with the
+  // slopes too.
+  const theta = new Float64Array(dim);
   const row: { k: number; v: number }[] = [];
   for (let iter = 0; iter < ITERATIONS; iter++) {
     const trim = iter >= TRIM_AFTER;
     const N = new Float64Array(dim * W);
+    for (let i = 0; i < n; i++) if (i !== mid) theta.set([curves[i].a, curves[i].b, curves[i].c], free(i) * 3);
+    theta[m] = vig.a;
+    theta[m + 1] = vig.b;
     for (let k = 0; k < usable.length; k++) {
       const s = usable[k];
-      const w = weight(residual(k), trim);
+      const x = xs[k];
+      const y = ys[k];
+      const di = curves[s.i].b + 2 * curves[s.i].c * x;
+      const dj = curves[s.j].b + 2 * curves[s.j].c * y;
+      const scale = Math.sqrt(0.5 * (di * di + dj * dj));
+      const e = residual(k);
+      const r = e / scale;
+      const w = weight(r, trim);
       if (w === 0) continue;
+      // ∂r/∂θ = (∂e/∂θ)/s − (e/s²)·∂s/∂θ, with ∂s/∂b = f′/(2s), ∂s/∂c = f′·u/s.
+      const q = e / (2 * scale * scale * scale);
       row.length = 0;
-      // e = [a_i + b_i x + c_i x²] − [a_j + b_j y + c_j y²] − lv(ri) + lv(rj);
-      // the reference's identity curve contributes X0 + u directly.
-      let cst = 0;
-      if (s.i === mid) cst += X0 + xs[k];
-      else row.push({ k: free(s.i) * 3, v: 1 }, { k: free(s.i) * 3 + 1, v: xs[k] }, { k: free(s.i) * 3 + 2, v: xs[k] * xs[k] });
-      if (s.j === mid) cst -= X0 + ys[k];
-      else row.push({ k: free(s.j) * 3, v: -1 }, { k: free(s.j) * 3 + 1, v: -ys[k] }, { k: free(s.j) * 3 + 2, v: -ys[k] * ys[k] });
+      if (s.i !== mid) {
+        const o = free(s.i) * 3;
+        row.push({ k: o, v: 1 / scale }, { k: o + 1, v: x / scale - q * di }, { k: o + 2, v: (x * x) / scale - 2 * q * di * x });
+      }
+      if (s.j !== mid) {
+        const o = free(s.j) * 3;
+        row.push({ k: o, v: -1 / scale }, { k: o + 1, v: -y / scale - q * dj }, { k: o + 2, v: -(y * y) / scale - 2 * q * dj * y });
+      }
       const ri2 = s.ri * s.ri;
       const rj2 = s.rj * s.rj;
-      row.push({ k: m, v: rj2 - ri2 }, { k: m + 1, v: rj2 * rj2 - ri2 * ri2 });
+      row.push({ k: m, v: (rj2 - ri2) / scale }, { k: m + 1, v: (rj2 * rj2 - ri2 * ri2) / scale });
+      // Linearized: r(θ) ≈ r + J·(θ − θ₀) = J·θ + (r − J·θ₀).
+      let cst = r;
+      for (const a of row) cst -= a.v * theta[a.k];
       for (const a of row) {
         N[a.k * W + dim] -= w * a.v * cst;
         for (const b of row) N[a.k * W + b.k] += w * a.v * b.v;
@@ -211,6 +247,20 @@ export function fitPhotometry(
     }
   }
   return { curves, vignette: vig, mid };
+}
+
+/** The fit renders every frame the way the reference frame does. When the
+ *  reference had more exposure than a frame (auto ISO on a row from a dark
+ *  forest to a bright valley), that lifts the frame, and its sky goes past
+ *  white. Moves the whole row down together, by one shared offset, until no
+ *  frame's white is lifted: the frames agree as before and nothing a frame
+ *  recorded is clipped. Lens falloff is left out: lifting corners is what
+ *  removing it means. */
+export function holdHighlights(model: PhotometricModel): PhotometricModel {
+  const white = -X0; // log(255/255) in the curves' centred coordinate
+  const lift = Math.max(0, ...model.curves.map((c) => c.a + c.b * white + c.c * white * white));
+  if (lift < LIFT_TOLERANCE) return model;
+  return { ...model, curves: model.curves.map((c) => ({ ...c, a: c.a - lift })) };
 }
 
 /** Multiplier that removes the fitted falloff at source radius `r`. */

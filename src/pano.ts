@@ -392,7 +392,7 @@ export async function stitchPanorama(
       lowCovs.push(cov);
     }
     seamWeights = seamMasks(cv, lowWarps, lowCovs);
-    seamCoarseW = blurRenormMasks(cv, seamWeights, lowCovs);
+    seamCoarseW = blurRenormMasks(cv, seamWeights, lowCovs, lowWarps);
     freeAll(...lowWarps, ...lowCovs);
     S.delete();
   }

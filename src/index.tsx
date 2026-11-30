@@ -1,10 +1,12 @@
-// Stacking Tools — entry, Library panel and run orchestration.
+// Stacking Tools — entry, merge-option fields and run orchestration. The UI is
+// the merge dialogue (merge-dialog.tsx).
 //
-// Bundled with esbuild (`npm run build`): JSX compiles to h(...) calls and React
-// comes from api.react at activate() time — never bundle your own copy. The heavy
-// lifting (OpenCV load, decode, align/fuse/stitch, encode, catalogue write) lives in
-// the sibling modules; this file is the registration glue and the panel UI.
+// Bundled with esbuild (`npm run build`). React comes from api.react at
+// activate() time — never bundle your own copy. The heavy lifting (OpenCV load,
+// decode, align/fuse/stitch, encode, catalogue write) lives in the sibling
+// modules.
 
+import type { ReactElement, ReactNode } from "react";
 import type { SafelightAPI, CatalogPhoto, NoticeHandle } from "./safelight.ts";
 import type { StackInput, StackResult } from "./pipeline.ts";
 import type { RunMessage } from "./worker.ts";
@@ -22,36 +24,19 @@ import {
 import { type StackMode, MODE_LABEL } from "./naming.ts";
 import { OUTPUT_MIME, type OutputFormat } from "./io.ts";
 import { encodeTiffBlob } from "./tiff.ts";
-import { createMergeDialog, type MergeDialogHandle } from "./merge-dialog.tsx";
+import { turnClockwise } from "./turn.ts";
+import { createMergeDialog, MERGE_WINDOW_ID, type MergeDialogHandle } from "./merge-dialog.tsx";
+import { h, setReact } from "./h.ts";
 
 const ID = "com.safelight.stacking-tools";
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-let api: SafelightAPI = null as any;
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-let React: any = null;
-
-/** esbuild JSX factory (jsxFactory "h"). */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-function h(type: any, props?: any, ...children: any[]): any {
-  return React.createElement(type, props, ...children);
-}
+let api!: SafelightAPI;
 
 const cat = () => api.stores.useCatalogStore;
 type CSS = { [k: string]: string | number };
 
-// ── Run state store (busy / progress / status) ───────────────────────────────
-interface RunState {
-  busy: boolean;
-  progress: { frac: number; msg: string } | null;
-  status: string;
-  statusKind: "idle" | "ok" | "error";
-  setBusy: (b: boolean) => void;
-  setProgress: (p: { frac: number; msg: string } | null) => void;
-  setStatus: (s: string, kind: "idle" | "ok" | "error") => void;
-}
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-let store: any = null;
+/** True while a full merge runs; one at a time. */
+let runBusy = false;
 let mergeDialog: MergeDialogHandle | null = null;
 
 // ── Worker client ────────────────────────────────────────────────────────────
@@ -97,7 +82,7 @@ function runInWorker(
         | { type: "progress"; frac: number; msg: string }
         | StripMsg
         | ({ type: "done" } & StackResult)
-        | { type: "done-strips"; width: number; height: number }
+        | { type: "done-strips"; width: number; height: number; quarterTurn: boolean }
         | { type: "error"; message: string };
       if (m.type === "progress") {
         onProgress(m.frac, m.msg);
@@ -111,7 +96,7 @@ function runInWorker(
       if (m.type === "done") resolve(m);
       else if (m.type === "done-strips") {
         onProgress(0.97, "Encoding output…");
-        assembleStrips(strips, m.width, m.height, opts).then(resolve, reject);
+        assembleStrips(strips, m.width, m.height, m.quarterTurn, opts).then(resolve, reject);
       } else reject(new Error(m.message));
     };
     const onError = (e: ErrorEvent) => {
@@ -151,12 +136,16 @@ const CANVAS_ENCODE_MAX_PX = 60e6;
 
 async function assembleStrips(
   strips: StripMsg[],
-  width: number,
-  height: number,
+  stitchedWidth: number,
+  stitchedHeight: number,
+  quarterTurn: boolean,
   opts: ReturnType<typeof readOptions>,
 ): Promise<StackResult> {
-  const full = new Uint16Array(width * height * 3);
-  for (const s of strips) full.set(s.data, s.y * width * 3);
+  const stitched = new Uint16Array(stitchedWidth * stitchedHeight * 3);
+  for (const s of strips) stitched.set(s.data, s.y * stitchedWidth * 3);
+  const { data: full, width, height } = quarterTurn
+    ? turnClockwise(stitched, stitchedWidth, stitchedHeight)
+    : { data: stitched, width: stitchedWidth, height: stitchedHeight };
 
   const thumbnail = thumbnailFromRGB16(full, width, height);
 
@@ -241,9 +230,9 @@ function readOptions(): StackOptions {
 }
 
 // ── The run flow ─────────────────────────────────────────────────────────────
-// Feedback goes through the run store and a notice (api.ui.notify): one notice
-// carries the run's progress, and the result replaces it, so a notice the user
-// dismissed mid-run doesn't hide the result.
+// Feedback goes through a notice (api.ui.notify): one notice carries the run's
+// progress, and the result replaces it, so a notice the user dismissed mid-run
+// doesn't hide the result.
 //
 // `photos` is the set locked in by the merge dialogue; without it the current
 // Library selection is used.
@@ -261,31 +250,25 @@ function noteResult(message: string, tone: "success" | "warning" | "error"): voi
 }
 
 async function run(mode: StackMode, photos?: CatalogPhoto[]): Promise<void> {
-  const rs = store.getState() as RunState;
-  if (rs.busy) {
+  if (runBusy) {
     api.ui.notify({ message: "Stacking Tools is already working on a merge.", tone: "error" });
     return;
   }
 
-  api.settings.set("mode", mode); // reflect the chosen mode in the panel
+  api.settings.set("mode", mode);
   const c = cat().getState();
   const selected = photos ?? selectionPhotos(c.photos, c.selectedIds);
 
   const err = validateSelection(mode, selected.length);
   if (err) {
-    rs.setStatus(err, "error");
     api.ui.notify({ message: err, tone: "error" });
     return;
   }
 
   const opts = { ...readOptions(), mode };
-  const progress = (frac: number, msg: string) => {
-    (store.getState() as RunState).setProgress({ frac, msg });
-    noteProgress(`${MODE_LABEL[mode]} — ${msg}`, frac);
-  };
+  const progress = (frac: number, msg: string) => noteProgress(`${MODE_LABEL[mode]} — ${msg}`, frac);
 
-  rs.setBusy(true);
-  rs.setStatus("", "idle");
+  runBusy = true;
   progress(0, "Preparing…");
   try {
     progress(0.005, "Rendering source photos…");
@@ -304,7 +287,12 @@ async function run(mode: StackMode, photos?: CatalogPhoto[]): Promise<void> {
     const sourcePhotos = usable.map((r) => r.photo);
     const inputs = stackInputs(usable, (exif) => api.library.shutterSeconds(exif));
 
-    const result = await enqueueMerge(() => runInWorker(inputs, opts, progress));
+    // A full merge needs most of the worker's 1 GB wasm heap, and the heap
+    // never shrinks: what the preview grew and fragmented stays. Start fresh.
+    const result = await enqueueMerge(() => {
+      recycleWorker();
+      return runInWorker(inputs, opts, progress);
+    });
     const added = await addStackedPhoto(api, sourcePhotos, result, mode);
     if (!added.ok) throw new Error(added.reason ?? "Failed to save the result.");
 
@@ -314,18 +302,14 @@ async function run(mode: StackMode, photos?: CatalogPhoto[]): Promise<void> {
       cat().getState().setActivePhoto(added.id);
     }
     const saved = `${MODE_LABEL[mode]} saved as ${added.filename}.`;
-    (store.getState() as RunState).setStatus(note ? `${saved} ${note}` : saved, "ok");
     if (note) noteResult(`${saved} ${note}`, "warning");
     else noteResult(saved, "success");
   } catch (e) {
     const msg = (e as Error)?.message ?? String(e);
-    (store.getState() as RunState).setStatus(msg, "error");
     noteResult(`${MODE_LABEL[mode]} failed: ${msg}`, "error");
     recycleWorker(); // a failed run may leave the wasm heap wedged
   } finally {
-    const s = store.getState() as RunState;
-    s.setBusy(false);
-    s.setProgress(null);
+    runBusy = false;
   }
 }
 
@@ -334,7 +318,7 @@ const S: Record<string, CSS> = {
   strip: { display: "flex", gap: "4px", flexWrap: "wrap" },
   thumb: { width: "44px", height: "44px", borderRadius: "3px", overflow: "hidden", background: "var(--color-surface-3)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 },
   thumbImg: { width: "100%", height: "100%", objectFit: "cover", display: "block" },
-  thumbMore: { width: "44px", height: "44px", borderRadius: "3px", background: "var(--color-surface-2)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: "10px", color: "var(--color-text-secondary)", flexShrink: 0 },
+  thumbMore: { width: "44px", height: "44px", borderRadius: "3px", background: "var(--color-surface-2)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 },
 };
 
 /** How many selection thumbnails the strip shows before collapsing to "+N". */
@@ -348,39 +332,44 @@ function selectionPhotos(photos: CatalogPhoto[], selectedIds: Set<string>): Cata
     .sort((a, b) => a.filename.localeCompare(b.filename, undefined, { numeric: true, sensitivity: "base" }));
 }
 
-function SelectionStrip({ photos }: { photos: CatalogPhoto[] }) {
+function SelectionStrip({ photos }: { photos: CatalogPhoto[] }): ReactElement {
   const shown = photos.slice(0, STRIP_MAX);
   const extra = photos.length - shown.length;
   return h(
     "div",
-    { style: S.strip },
+    { style: S.strip, title: "Merged in filename order" },
     ...shown.map((p) =>
       h(
         "div",
         { key: p.id, style: S.thumb, title: p.filename },
         p.thumbnailUrl
           ? h("img", { src: p.thumbnailUrl, style: S.thumbImg, draggable: false, alt: p.filename })
-          : h("span", { style: { fontSize: "14px", color: "var(--color-text-muted)" } }, "▢"),
+          : null,
       ),
     ),
-    extra > 0 ? h("div", { style: S.thumbMore, title: `${extra} more` }, `+${extra}`) : null,
+    extra > 0 ? h("div", { style: S.thumbMore, title: `${extra} more` }, h(api.ui.Badge, null, `+${extra}`)) : null,
   );
 }
+
+const DEGHOST_TIP = "Where subjects moved between frames, use the reference exposure instead — stops ghosting in handheld brackets";
 
 /** Per-mode option fields, rendered inside the merge dialogue. `set` persists
  *  the option and re-previews. Explanations ride as hover tooltips — visible
  *  hint text made the dialogue a wall of words. */
-function modeOptionFields(set: (k: string, v: unknown) => void, selCount: number): unknown[] {
+function modeOptionFields(set: (k: string, v: unknown) => void, selCount: number): ReactNode[] {
   const { SegmentedControl, Select, Toggle, Field } = api.ui;
-  const field = (key: string, label: string, tip: string | null, control: unknown): unknown =>
-    h("div", { key, title: tip ?? undefined }, h(Field, { label }, control));
+  const field = (key: string, label: string, control: ReactNode): ReactElement =>
+    h(Field, { key, label }, control);
+  // Toggle takes no tooltip of its own, so its explanation rides on a wrapper.
+  const toggleField = (key: string, label: string, tip: string, control: ReactNode): ReactElement =>
+    h("div", { key, title: tip }, h(Field, { label }, control));
   const opts = readOptions();
   const mode = opts.mode;
   if (mode === "focus")
     return [
-      field("fa", "Auto-align frames", "Register each slice to its neighbour (shift, rotation, focus-breathing scale) and match its brightness to the reference frame.",
+      toggleField("fa", "Auto-align frames", "Register each slice to its neighbour (shift, rotation, focus-breathing scale) and match its brightness to the reference frame.",
         h(Toggle, { checked: opts.focusAlign, onChange: (v: boolean) => set("focusAlign", v) })),
-      field("fm", "Method", null,
+      field("fm", "Method",
         h(SegmentedControl, {
           value: opts.focusMethod, size: "sm",
           onChange: (v: string) => set("focusMethod", v),
@@ -392,20 +381,20 @@ function modeOptionFields(set: (k: string, v: unknown) => void, selCount: number
     ];
   if (mode === "hdr")
     return [
-      field("ha", "Auto-align frames", "Align handheld brackets across exposures.",
+      toggleField("ha", "Auto-align frames", "Align handheld brackets across exposures.",
         h(Toggle, { checked: opts.hdrAlign, onChange: (v: boolean) => set("hdrAlign", v) })),
-      field("hd", "Deghost", "Where subjects moved between frames, use the reference exposure instead — stops ghosting in handheld brackets.",
+      field("hd", "Deghost",
         h(SegmentedControl, {
           value: opts.hdrDeghost, size: "sm",
           onChange: (v: string) => set("hdrDeghost", v),
           options: [
-            { value: "off", label: "Off" },
-            { value: "low", label: "Low" },
-            { value: "medium", label: "Med" },
-            { value: "high", label: "High" },
+            { value: "off", label: "Off", title: "No deghosting" },
+            { value: "low", label: "Low", title: DEGHOST_TIP },
+            { value: "medium", label: "Med", title: DEGHOST_TIP },
+            { value: "high", label: "High", title: DEGHOST_TIP },
           ],
         })),
-      field("hm", "Method", null,
+      field("hm", "Method",
         h(SegmentedControl, {
           value: opts.hdrMethod, size: "sm",
           onChange: (v: string) => set("hdrMethod", v),
@@ -415,7 +404,7 @@ function modeOptionFields(set: (k: string, v: unknown) => void, selCount: number
           ],
         })),
       opts.hdrMethod === "radiance"
-        ? field("ht", "Tone mapping", null,
+        ? field("ht", "Tone mapping",
             h(Select, {
               value: opts.hdrTonemap,
               onChange: (v: string) => set("hdrTonemap", v),
@@ -431,8 +420,9 @@ function modeOptionFields(set: (k: string, v: unknown) => void, selCount: number
     opts.panoProjection === "planar" ||
     (opts.panoProjection === "auto" && selCount > 0 && selCount < 3);
   return [
-    field("pp", "Projection", "Cylindrical for a swept row of shots; planar keeps straight lines straight for 2-frame architectural pairs.",
+    field("pp", "Projection",
       h(Select, {
+        title: "Cylindrical for a swept row of shots; planar keeps straight lines straight for 2-frame architectural pairs.",
         value: opts.panoProjection,
         onChange: (v: string) => set("panoProjection", v),
         options: [
@@ -441,12 +431,12 @@ function modeOptionFields(set: (k: string, v: unknown) => void, selCount: number
           { value: "planar", label: "Planar" },
         ],
       })),
-    field("ps", "Straighten horizon", "Level the camera track (wave correction).",
+    toggleField("ps", "Straighten horizon", "Level the camera track (wave correction).",
       h(Toggle, { checked: opts.panoStraighten, onChange: (v: boolean) => set("panoStraighten", v) })),
-    field("psm", "Deghost", "Give every pixel to a single frame, cut where neighbours agree best — removes the ghosting a cross-fade leaves in overlaps (parallax, moving subjects), but can reveal small brightness differences along the cuts.",
+    toggleField("psm", "Deghost", "Give every pixel to a single frame, cut where neighbours agree best — removes the ghosting a cross-fade leaves in overlaps (parallax, moving subjects), but can reveal small brightness differences along the cuts.",
       h(Toggle, { checked: opts.panoSeams, onChange: (v: boolean) => set("panoSeams", v) })),
     planarActive
-      ? field("pb", "Blend", null,
+      ? field("pb", "Blend",
           h(SegmentedControl, {
             value: opts.panoBlend, size: "sm",
             onChange: (v: string) => set("panoBlend", v),
@@ -456,8 +446,9 @@ function modeOptionFields(set: (k: string, v: unknown) => void, selCount: number
             ],
           }))
       : null,
-    field("pf", "Feature matching", "How many alignment features to detect. Raise it for low-texture scenes that fail to match.",
+    field("pf", "Feature matching",
       h(Select, {
+        title: "How many alignment features to detect. Raise it for low-texture scenes that fail to match.",
         value: opts.featureDensity,
         onChange: (v: string) => set("featureDensity", v),
         options: [
@@ -472,24 +463,14 @@ function modeOptionFields(set: (k: string, v: unknown) => void, selCount: number
 // ── Activation ───────────────────────────────────────────────────────────────
 export function activate(_api: SafelightAPI): void {
   api = _api;
-  React = api.react;
+  setReact(api.react);
 
-  store = api.stores.create((set: (p: Partial<RunState>) => void) => ({
-    busy: false,
-    progress: null,
-    status: "",
-    statusKind: "idle" as const,
-    setBusy: (busy: boolean) => set({ busy }),
-    setProgress: (progress: RunState["progress"]) => set({ progress }),
-    setStatus: (status: string, statusKind: RunState["statusKind"]) => set({ status, statusKind }),
-  }));
-
-  // The whole UI is the Lightroom-style preview dialogue: hosted in the Library
-  // chrome, entered from the grid context menu or the keybinding. Progress and
-  // results surface in a notice, so no dock panel is needed.
+  // The whole UI is the merge preview window, entered from the grid context
+  // menu or the keybinding. Progress and results surface in a notice, so no
+  // dock panel is needed.
   mergeDialog = createMergeDialog({
     api,
-    react: React,
+    react: api.react,
     readOptions,
     setOption: (k, v) => api.settings.set(k, v),
     resolvePhotos: (ids) => {
@@ -503,15 +484,15 @@ export function activate(_api: SafelightAPI): void {
     runMerge: (inputs, opts, onProgress) =>
       enqueueMerge(() => runInWorker(inputs, opts, onProgress)),
     commitMerge: (mode, photos) => void run(mode, photos),
-    isRunBusy: () => (store.getState() as RunState).busy,
+    isRunBusy: () => runBusy,
     SelectionStrip,
     renderModeOptions: modeOptionFields,
   });
-  api.registerSlot({
-    id: `${ID}.merge-dialog`,
-    slot: "library-toolbar",
-    component: mergeDialog.MergeDialogHost,
-    order: 200,
+  api.registerWindow({
+    id: MERGE_WINDOW_ID,
+    title: "Merge preview",
+    component: mergeDialog.MergeWindowContent,
+    maximizable: true,
   });
   api.registerGridMenuItem({
     id: `${ID}.merge`,
@@ -638,6 +619,6 @@ export function deactivate(): void {
   mergeDialog = null;
   worker?.terminate();
   worker = null;
-  // The host sweeps the panel, grid menu items, keybinding, settings and notices
+  // The host sweeps the window, grid menu items, keybinding, settings and notices
   // this extension registered when it is disabled or uninstalled.
 }

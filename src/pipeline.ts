@@ -67,6 +67,9 @@ export interface StripsResult {
   kind: "strips";
   width: number;
   height: number;
+  /** The canvas was stitched sideways (a row tilted up or down) and must turn
+   *  a quarter clockwise to stand upright. */
+  quarterTurn: boolean;
 }
 
 export type ProgressCb = (frac: number, msg: string) => void;
@@ -180,7 +183,7 @@ export async function runStack(
         decodeSmall: (edge) => io.decodeSmall(input, edge),
       };
     });
-    const { canvasW, canvasH } = await stitchCylindrical(cv, sources, {
+    const { canvasW, canvasH, quarterTurn } = await stitchCylindrical(cv, sources, {
       nfeatures: FEATURE_COUNTS[opts.featureDensity],
       straighten: opts.panoStraighten,
       seams: opts.panoSeams,
@@ -189,7 +192,7 @@ export async function runStack(
       onProgress: stageProgress,
     });
     onProgress(1, "Done");
-    return { kind: "strips", width: canvasW, height: canvasH };
+    return { kind: "strips", width: canvasW, height: canvasH, quarterTurn };
   }
 
   let hero: Mat;

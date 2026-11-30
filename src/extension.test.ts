@@ -23,7 +23,7 @@ interface Notice {
 }
 
 interface Registered {
-  slots: { component: () => Element | null }[];
+  windows: { id: string; title: string; component: () => Element | null; maximizable?: boolean }[];
   menus: { onClick: (ids: string[]) => void }[];
 }
 
@@ -58,11 +58,19 @@ function createStore<T>(init: (set: (p: Partial<T> | ((s: T) => Partial<T>)) => 
   return Object.assign(hook, { getState: () => state, setState: set, subscribe: () => () => undefined });
 }
 
-/** A worker that answers each run with a progress note, then an error. */
+interface PostedRun {
+  type: string;
+  vendorUrl?: string;
+  opts?: { processingLongEdge: number };
+}
+
+/** A worker that answers each run with a progress note, then an error, or a
+ *  merged image when `reply` is "done". */
 class FakeWorker {
   static made: FakeWorker[] = [];
+  static reply: "error" | "done" = "error";
   url: string;
-  posted: { type: string; vendorUrl?: string }[] = [];
+  posted: PostedRun[] = [];
   terminated = false;
   private listeners = new Map<string, Set<(e: unknown) => void>>();
   constructor(url: string) {
@@ -76,14 +84,16 @@ class FakeWorker {
   removeEventListener(type: string, fn: (e: unknown) => void): void {
     this.listeners.get(type)?.delete(fn);
   }
-  postMessage(msg: { type: string; vendorUrl?: string }): void {
+  postMessage(msg: PostedRun): void {
     this.posted.push(msg);
     const emit = (data: unknown) => {
       for (const fn of [...(this.listeners.get("message") ?? [])]) fn({ data });
     };
     setTimeout(() => {
       emit({ type: "progress", frac: 0.5, msg: "Aligning" });
-      emit({ type: "error", message: "boom" });
+      if (FakeWorker.reply === "done")
+        emit({ type: "done", blob: new Blob(["x"]), thumbnail: null, width: 40, height: 30, format: "jpeg" });
+      else emit({ type: "error", message: "boom" });
     });
   }
   terminate(): void {
@@ -91,15 +101,20 @@ class FakeWorker {
   }
 }
 
+/** The host's kit components, by name: they stay as elements when a test
+ *  renders the extension's own components. */
+const KIT = new Map<unknown, string>();
+
 function fakeHost(exif: Record<string, Record<string, unknown>> = {}) {
-  const registered: Registered = { slots: [], menus: [] };
+  const registered: Registered = { windows: [], menus: [] };
+  const openWindows = new Set<string>();
   const notices: Notice[] = [];
-  const escapes: (() => void)[] = [];
   const cleanups: (() => void)[] = [];
   const settings = new Map<string, unknown>();
   const photos = ["b", "a"].map((id) => ({ id, filename: `IMG_${id}.jpg`, exif: exif[id] ?? {}, width: 40, height: 30 }));
   const component = (name: string) => {
     const c = (props: Record<string, unknown>) => ({ type: name, props, children: [] });
+    KIT.set(c, name);
     return c;
   };
   const react = {
@@ -123,7 +138,6 @@ function fakeHost(exif: Record<string, Record<string, unknown>> = {}) {
       set: (key: string, value: unknown) => void settings.set(key, value),
       onChange: () => () => undefined,
     },
-    navigation: { goTo: () => undefined },
     library: { shutterSeconds },
     export: {
       renderPhotos: async (list: typeof photos) => list.map((photo) => ({ photo, blob: new Blob(["x"]), width: 40, height: 30 })),
@@ -134,10 +148,6 @@ function fakeHost(exif: Record<string, Record<string, unknown>> = {}) {
         notices.push(notice);
         return { update: (next: Notice["updates"][number]) => void notice.updates.push(next), close: () => void (notice.closed = true) };
       },
-      onEscape: (handler: () => void) => {
-        escapes.push(handler);
-        return () => void escapes.splice(escapes.indexOf(handler), 1);
-      },
       Button: component("Button"),
       SegmentedControl: component("SegmentedControl"),
       Select: component("Select"),
@@ -145,21 +155,51 @@ function fakeHost(exif: Record<string, Record<string, unknown>> = {}) {
       Field: component("Field"),
       Section: component("Section"),
       ProgressBar: component("ProgressBar"),
+      Badge: component("Badge"),
     },
-    registerSlot: (c: Registered["slots"][number]) => void registered.slots.push(c),
+    windows: {
+      open: (id: string) => void openWindows.add(id),
+      close: (id: string) => void openWindows.delete(id),
+      toggle: (id: string) => void (openWindows.has(id) ? openWindows.delete(id) : openWindows.add(id)),
+      isOpen: (id: string) => openWindows.has(id),
+      useOpen: (id: string) => openWindows.has(id),
+    },
+    registerWindow: (c: Registered["windows"][number]) => void registered.windows.push(c),
     registerGridMenuItem: (c: Registered["menus"][number]) => void registered.menus.push(c),
     registerKeybinding: () => undefined,
     registerSettings: () => undefined,
   };
-  return { api, registered, notices, escapes, cleanups, settings };
+  return { api, registered, notices, cleanups, settings, openWindows };
 }
 
-/** The dialogue the slot shows now: its host's element, run once, or null. */
-function dialog(host: ReturnType<typeof fakeHost>): Element | null {
-  const el = host.registered.slots[0].component();
-  if (!el) return null;
-  return (el.type as (p: unknown) => Element)(el.props);
+/** Render the extension's own components in `el`, leaving kit elements as
+ *  elements typed by the kit component's name. */
+function expand(el: unknown): unknown {
+  if (!el || typeof el !== "object") return el;
+  const e = el as Element;
+  if (typeof e.type === "function" && !KIT.has(e.type))
+    return expand((e.type as (p: unknown) => unknown)({ ...e.props, children: e.children }));
+  return { ...e, type: KIT.get(e.type) ?? e.type, children: (e.children ?? []).map(expand) };
 }
+
+/** The merge window's content as core would draw it now. */
+function dialog(host: ReturnType<typeof fakeHost>): Element {
+  return expand({ type: host.registered.windows[0].component, props: {}, children: [] }) as Element;
+}
+
+function findBy(el: unknown, test: (e: Element) => boolean): Element | null {
+  if (!el || typeof el !== "object") return null;
+  const e = el as Element;
+  if (test(e)) return e;
+  for (const c of e.children ?? []) {
+    const hit = findBy(c, test);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+const fieldControl = (el: unknown, label: string): Element | null =>
+  findBy(el, (e) => e.type === "Field" && e.props?.label === label)?.children[0] as Element | null;
 
 function find(el: unknown, label: string): Element | null {
   if (!el || typeof el !== "object") return null;
@@ -209,18 +249,130 @@ test("a shutter ladder read through Safelight preselects HDR", async () => {
   ext.deactivate();
 });
 
-test("the merge dialogue closes on Escape through core's Escape order, and gives the key back when it goes", async () => {
+const WINDOW_ID = "com.safelight.stacking-tools.merge";
+
+test("the merge dialogue is a core window that the grid menu opens and Cancel closes", async () => {
+  const host = fakeHost();
+  ext.activate(host.api);
+  assert.deepEqual(
+    host.registered.windows.map(({ id, title, maximizable }) => ({ id, title, maximizable })),
+    [{ id: WINDOW_ID, title: "Merge preview", maximizable: true }],
+  );
+  host.registered.menus[0].onClick(["a", "b"]);
+  assert.equal(host.openWindows.has(WINDOW_ID), true);
+  (find(dialog(host), "Cancel")!.props?.onClick as () => void)();
+  assert.equal(host.openWindows.has(WINDOW_ID), false);
+  await turns();
+  ext.deactivate();
+});
+
+test("the merge dialogue has no click-anywhere dismissal of its own", async () => {
   const host = fakeHost();
   ext.activate(host.api);
   host.registered.menus[0].onClick(["a", "b"]);
-  assert.notEqual(dialog(host), null);
-  assert.equal(host.escapes.length, 1);
-  host.escapes[0]();
-  assert.equal(dialog(host), null);
-  for (const cleanup of host.cleanups) cleanup();
-  assert.equal(host.escapes.length, 0);
+  const isTag = (e: Element) => typeof e.type === "string" && /^[a-z]/.test(e.type);
+  assert.equal(findBy(dialog(host), (e) => isTag(e) && !!e.props?.onClick), null);
   await turns();
   ext.deactivate();
+});
+
+test("closing the window drops the preview and frees its image, but a remount while it stays open keeps it", async () => {
+  FakeWorker.reply = "done";
+  const revoked: string[] = [];
+  const revoke = URL.revokeObjectURL;
+  URL.revokeObjectURL = (url: string) => void revoked.push(url);
+  try {
+    const host = fakeHost();
+    ext.activate(host.api);
+    host.registered.menus[0].onClick(["a", "b"]);
+    await turns(10);
+    const img = () => findBy(dialog(host), (e) => e.type === "img");
+    const src = img()?.props?.src;
+    assert.equal(typeof src, "string");
+
+    for (const cleanup of host.cleanups.splice(0)) cleanup();
+    assert.equal(img()?.props?.src, src);
+    assert.deepEqual(revoked, []);
+
+    host.api.windows.close(WINDOW_ID);
+    for (const cleanup of host.cleanups.splice(0)) cleanup();
+    assert.equal(img(), null);
+    assert.deepEqual(revoked, [src]);
+    ext.deactivate();
+  } finally {
+    URL.revokeObjectURL = revoke;
+    FakeWorker.reply = "error";
+  }
+});
+
+test("a failed preview shows only its error, and the Merge tooltip says the full run can still succeed", async () => {
+  const host = fakeHost();
+  ext.activate(host.api);
+  host.registered.menus[0].onClick(["a", "b"]);
+  await turns(10);
+  const el = dialog(host);
+  const error = find(el, "boom");
+  assert.ok(error);
+  assert.equal((error.props?.style as Record<string, unknown>).color, "var(--color-label-red)");
+  assert.equal(findBy(el, (e) => e.children.some((c) => typeof c === "string" && c.includes("still merge"))), null);
+  assert.match(String(find(el, "Merge")!.props?.title), /can succeed where the preview failed/);
+  await turns();
+  ext.deactivate();
+});
+
+test("the photo count heads the selection strip, whose tooltip gives the merge order", async () => {
+  const host = fakeHost();
+  ext.activate(host.api);
+  host.registered.menus[0].onClick(["a", "b"]);
+  const el = dialog(host);
+  assert.ok(findBy(el, (e) => e.type === "Section" && e.props?.title === "2 photos"));
+  assert.ok(findBy(el, (e) => e.props?.title === "Merged in filename order"));
+  await turns();
+  ext.deactivate();
+});
+
+test("option explanations ride on the controls as tooltips, not on wrappers", async () => {
+  const host = fakeHost();
+  ext.activate(host.api);
+  host.settings.set("mode", "pano");
+  host.registered.menus[0].onClick(["a", "b"]);
+  let el = dialog(host);
+  assert.match(String(fieldControl(el, "Working resolution")?.props?.title), /size the full merge runs at/);
+  assert.match(String(fieldControl(el, "Projection")?.props?.title), /^Cylindrical for a swept row/);
+  assert.match(String(fieldControl(el, "Feature matching")?.props?.title), /^How many alignment features/);
+  for (const label of ["Working resolution", "Projection", "Feature matching"])
+    assert.equal(findBy(el, (e) => e.type === "div" && !!e.props?.title && !!findBy(e, (f) => f.props?.label === label)), null);
+
+  host.settings.set("mode", "hdr");
+  el = dialog(host);
+  const deghost = fieldControl(el, "Deghost")!.props?.options as { value: string; title?: string }[];
+  assert.ok(deghost.every((o) => o.title));
+  await turns();
+  ext.deactivate();
+});
+
+test("the full merge starts on a fresh OpenCV worker, so the preview's use of the 1 GB heap can't starve it", async () => {
+  FakeWorker.made = [];
+  FakeWorker.reply = "done";
+  try {
+    const host = fakeHost();
+    ext.activate(host.api);
+    host.registered.menus[0].onClick(["a", "b"]);
+    await turns(10);
+    assert.equal(FakeWorker.made.length, 1);
+    const [preview] = FakeWorker.made;
+    assert.equal(preview.posted.length, 1);
+
+    (find(dialog(host), "Merge")!.props?.onClick as () => void)();
+    await turns(10);
+    assert.equal(preview.terminated, true);
+    assert.equal(preview.posted.length, 1);
+    assert.equal(FakeWorker.made.length, 2);
+    assert.equal(FakeWorker.made[1].posted[0].opts?.processingLongEdge, 4000);
+    ext.deactivate();
+  } finally {
+    FakeWorker.reply = "error";
+  }
 });
 
 test("a run shows its progress in one notice, then takes it down for the result", async () => {

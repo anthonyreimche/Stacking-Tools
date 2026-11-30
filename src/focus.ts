@@ -14,7 +14,7 @@
 // the SAME pass as fusion, and frames are pulled through an async PROVIDER rather
 // than passed as an array — so only ONE decoded source frame (and one pyramid) is
 // resident at a time. Focus stacks are the deep ones (10–50 frames); decoding them
-// all upfront at full resolution is what blows the 2 GB wasm heap.
+// all upfront at full resolution is what blows the 1 GB wasm heap.
 //
 // Registration is dense (ECC affine), not keypoint-based: ORB corners vanish
 // on defocused slices and the few that survive fit perspective terms to noise,

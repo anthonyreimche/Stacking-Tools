@@ -133,6 +133,52 @@ export function undistortNorm(xd: number, yd: number, k1: number, k2: number): {
   return { x: xu, y: yu };
 }
 
+/** Slowest the distorted radius may grow with the undistorted one inside a
+ *  frame: below it the warp stretches a sliver of the capture across the
+ *  canvas (a radial smear), and at zero the model folds back on itself. */
+const MIN_LENS_SLOPE = 0.25;
+
+/** Smallest undistorted radius where the model's slope d(r·(1 + k1r² + k2r⁴))/dr
+ *  falls to `slope`, or Infinity if it never does. */
+function radiusAtSlope(k1: number, k2: number, slope: number): number {
+  // 1 + 3k1·s + 5k2·s² = slope, with s = r².
+  const a = 5 * k2;
+  const b = 3 * k1;
+  const c = 1 - slope;
+  let s = Infinity;
+  if (Math.abs(a) < 1e-12) {
+    if (b < 0) s = -c / b;
+  } else {
+    const disc = b * b - 4 * a * c;
+    if (disc >= 0) {
+      const q = Math.sqrt(disc);
+      for (const root of [(-b - q) / (2 * a), (-b + q) / (2 * a)]) if (root > 0 && root < s) s = root;
+    }
+  }
+  return Math.sqrt(s);
+}
+
+/** Undistorted radius where the lens model turns back on itself (Infinity
+ *  for a model that keeps increasing). Rays past it have no capture. */
+export function lensFoldRadius(k1: number, k2: number): number {
+  return radiusAtSlope(k1, k2, 0);
+}
+
+/** Whether the model maps out to distorted radius `rd` (normalized) one-to-one,
+ *  growing at least MIN_LENS_SLOPE all the way: true when every pixel of a
+ *  frame whose corner is at `rd` has a well-defined, unsmeared ray. */
+export function lensReaches(k1: number, k2: number, rd: number): boolean {
+  return lensShortfall(k1, k2, rd) === 0;
+}
+
+/** How far short of distorted radius `rd` the model's one-to-one range ends
+ *  (0 when it reaches). Continuous in k1, k2, so the solve can be steered. */
+function lensShortfall(k1: number, k2: number, rd: number): number {
+  const r = radiusAtSlope(k1, k2, MIN_LENS_SLOPE);
+  if (!isFinite(r)) return 0;
+  return Math.max(0, rd - r * (1 + k1 * r * r + k2 * r ** 4));
+}
+
 // ── Bundle adjustment ────────────────────────────────────────────────────────
 
 /** Matched points between two frames, in principal-point-CENTRED pixels. */
@@ -155,6 +201,9 @@ export interface BAResult {
 }
 
 const HUBER_PX = 4;
+/** Prior width of the lens-reach penalty: falling 0.01 focal lengths short of
+ *  the frame corner costs as much as the matches misfitting by 1 px rms. */
+const LENS_REACH_WIDTH = 0.01;
 const K_MAX = 0.8;
 
 /** Solve small dense SPD system (A + λ·diag(A))·x = b via Cholesky. */
@@ -198,6 +247,10 @@ export interface BAPriors {
   focal: number;
   k1: number;
   k2: number;
+  /** Farthest frame pixel from the centre (match units). Matches stop short
+   *  of the corners, and a model fitted to them can fold before it gets
+   *  there; the solve keeps the lens one-to-one out to this radius. */
+  frameRadius?: number;
 }
 
 /** Bundle-adjust per-frame rotations, the shared focal and the shared radial
@@ -213,7 +266,7 @@ export function bundleAdjust(
   const n = rInit.length;
   const m = 3 + 3 * (n - 1);
   const nData = pairs.reduce((s, p) => s + p.pts.length, 0) * 2;
-  const nRes = nData + (priors ? 3 : 0);
+  const nRes = nData + (priors ? 3 : 0) + (priors?.frameRadius ? 1 : 0);
   const priorWeight = (width: number): number => Math.sqrt(nData) / width;
 
   // Parameter vector: [f, k1, k2, rodrigues_1 … rodrigues_{n-1}].
@@ -265,6 +318,8 @@ export function bundleAdjust(
       out[k++] = priorWeight(priors.focal) * Math.log(f / fInit);
       out[k++] = priorWeight(priors.k1) * k1;
       out[k++] = priorWeight(priors.k2) * k2;
+      if (priors.frameRadius)
+        out[k++] = priorWeight(LENS_REACH_WIDTH) * lensShortfall(k1, k2, priors.frameRadius / f);
     }
   };
 
@@ -369,8 +424,9 @@ export function bundleAdjust(
 
 // ── Wave correction ──────────────────────────────────────────────────────────
 
-/** Smallest-eigenvalue eigenvector of a symmetric 3×3 (Jacobi sweeps). */
-function minEigenvector(A: Mat3): Vec3 {
+/** Eigenvalues of a symmetric 3×3, ascending, with their unit eigenvectors
+ *  (Jacobi sweeps). */
+function symmetricEigen(A: Mat3): { values: number[]; vectors: Vec3[] } {
   const a = [...A];
   let V: Mat3 = [...M3_I];
   for (let sweep = 0; sweep < 24; sweep++) {
@@ -405,11 +461,11 @@ function minEigenvector(A: Mat3): Vec3 {
     a.splice(0, 9, ...next);
     V = m3Mul(V, G);
   }
-  const evals = [a[0], a[4], a[8]];
-  let mi = 0;
-  if (evals[1] < evals[mi]) mi = 1;
-  if (evals[2] < evals[mi]) mi = 2;
-  return [V[mi], V[3 + mi], V[6 + mi]];
+  const order = [0, 1, 2].sort((i, j) => a[i * 4] - a[j * 4]);
+  return {
+    values: order.map((i) => a[i * 4]),
+    vectors: order.map((i): Vec3 => [V[i], V[3 + i], V[6 + i]]),
+  };
 }
 
 /** Rotation taking unit vector `from` to unit vector `to`. */
@@ -426,11 +482,26 @@ function rotationBetween(from: Vec3, to: Vec3): Mat3 {
   return expSO3([(cross[0] / s) * angle, (cross[1] / s) * angle, (cross[2] / s) * angle]);
 }
 
+/** Narrowest pan whose x-axes still trace the horizontal plane. */
+const MIN_SWEEP = (3 * Math.PI) / 180;
+/** Per-frame spread of x-axes across a MIN_SWEEP pan: the variance of a
+ *  uniform spread of angles, θ²/12. */
+const MIN_SWEEP_SPREAD = (MIN_SWEEP * MIN_SWEEP) / 12;
+/** How far the sweep's spread must stand above the spread out of its plane
+ *  (roll and tilt jitter) to be read as the horizon. */
+const SWEEP_OVER_JITTER = 4;
+
 /** Wave correction (horizon levelling): the camera x-axes of a panned row all
  *  lie in the horizontal plane, so the global "up" is the direction most
  *  orthogonal to every x-axis — the smallest eigenvector of Σ xᵢxᵢᵀ. Returns
  *  rotations re-expressed with that up mapped to +y (y is down, sign chosen to
- *  keep the scene upright). */
+ *  keep the scene upright).
+ *
+ *  Frames that hardly pan (one view shot several times, or an upright
+ *  panorama tilted rather than panned) leave every x-axis pointing one way:
+ *  the plane is then noise, and its "up" can be the viewing direction, which
+ *  turns the cameras to face along the cylinder. Such frames keep the
+ *  reference frame's up, only levelled about the shared x-axis. */
 export function waveCorrect(Rs: Mat3[]): Mat3[] {
   const A: Mat3 = [0, 0, 0, 0, 0, 0, 0, 0, 0];
   for (const R of Rs) {
@@ -438,13 +509,24 @@ export function waveCorrect(Rs: Mat3[]): Mat3[] {
     for (let r = 0; r < 3; r++)
       for (let c = 0; c < 3; c++) A[r * 3 + c] += x[r] * x[c];
   }
-  let up = minEigenvector(A);
+  const { values, vectors } = symmetricEigen(A);
+  const swept = values[1] >= MIN_SWEEP_SPREAD * Rs.length && values[1] >= SWEEP_OVER_JITTER * values[0];
+  let up = swept ? vectors[0] : levelledUp(vectors[2]);
   // +y is down in camera coords; keep "up" agreeing with the average frame.
   let ySum = 0;
   for (const R of Rs) ySum += R[1] * up[0] + R[4] * up[1] + R[7] * up[2];
   if (ySum < 0) up = [-up[0], -up[1], -up[2]];
   const W = rotationBetween(up, [0, 1, 0]);
   return Rs.map((R) => so3Orthonormalize(m3Mul(W, R)));
+}
+
+/** The world's +y (the reference frame's own up, as shot) with its component
+ *  along `xAxis` removed: the up that levels the shared x-axis and keeps
+ *  every frame's tilt. */
+function levelledUp(xAxis: Vec3): Vec3 {
+  const up: Vec3 = [-xAxis[1] * xAxis[0], 1 - xAxis[1] * xAxis[1], -xAxis[1] * xAxis[2]];
+  const len = Math.hypot(...up);
+  return [up[0] / len, up[1] / len, up[2] / len];
 }
 
 /** Yaw of a camera's forward axis in the world (radians, atan2(x, z)). */
@@ -457,4 +539,19 @@ export function centerYaw(Rs: Mat3[], center: number): Mat3[] {
   const y = yawOf(Rs[center]);
   const W = expSO3([0, -y, 0]);
   return Rs.map((R) => m3Mul(W, R));
+}
+
+/** A row tilted up or down (floor to ceiling, rocks to sky) runs along the
+ *  cylinder's axis, where the canvas keeps only the band every frame shares
+ *  and bends the horizon. When the frames sweep further up and down than
+ *  across, re-express them a quarter turn about the viewing axis (world
+ *  down becomes right) so the sweep runs across; `quarterTurn` says the
+ *  stitched canvas must turn a quarter clockwise to stand upright. */
+export function sweepAcross(Rs: Mat3[]): { Rs: Mat3[]; quarterTurn: boolean } {
+  const across = Rs.map((R) => Math.atan2(R[2], R[8]));
+  const upDown = Rs.map((R) => Math.asin(Math.max(-1, Math.min(1, R[5]))));
+  const spread = (a: number[]): number => Math.max(...a) - Math.min(...a);
+  if (spread(upDown) <= spread(across)) return { Rs, quarterTurn: false };
+  const W = expSO3([0, 0, -Math.PI / 2]);
+  return { Rs: Rs.map((R) => m3Mul(W, R)), quarterTurn: true };
 }

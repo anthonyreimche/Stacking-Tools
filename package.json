@@ -1,7 +1,7 @@
 {
   "name": "safelight-stacking-tools",
   "private": true,
-  "version": "2.7.3",
+  "version": "2.7.4",
   "description": "Focus stacking, HDR exposure merge and panorama stitching for SafeLight — feature-based alignment, Laplacian-pyramid fusion and multi-band blending, powered by a bundled OpenCV (runs entirely offline).",
   "type": "module",
   "scripts": {
@@ -9,11 +9,13 @@
     "install-local": "node scripts/install.mjs",
     "typecheck": "tsc --noEmit",
     "check": "npm run typecheck && npm run build && npm test",
-    "test": "node --experimental-strip-types --test src/tiff.test.ts src/naming.test.ts src/plan.test.ts src/pano-rot.test.ts src/graphcut.test.ts src/photometry.test.ts src/align.test.ts src/cv-algorithms.test.ts src/focus.test.ts src/hdr.test.ts src/pano-cyl.test.ts src/png.test.ts src/depth.test.ts src/depth-merge.test.ts src/extension.test.ts"
+    "test": "node --experimental-strip-types --test src/tiff.test.ts src/naming.test.ts src/plan.test.ts src/pano-rot.test.ts src/graphcut.test.ts src/photometry.test.ts src/align.test.ts src/cv-algorithms.test.ts src/focus.test.ts src/hdr.test.ts src/pano-cyl.test.ts src/png.test.ts src/depth.test.ts src/depth-merge.test.ts src/extension.test.ts src/turn.test.ts"
   },
   "devDependencies": {
     "@techstark/opencv-js": "5.0.0-release.1",
+    "@types/react": "^19.2.17",
     "esbuild": "^0.21.5",
-    "typescript": "~5.7.0"
+    "typescript": "~5.7.0",
+    "zustand": "^5.0.14"
   }
 }

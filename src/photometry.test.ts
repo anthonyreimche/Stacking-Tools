@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import {
   fitPhotometry,
   fitChannelGains,
+  holdHighlights,
   lumaTable,
   vignetteFactor,
   type PhotoSample,
@@ -146,6 +147,153 @@ test("moving subjects in the overlap do not steer the fit", () => {
     for (let v = 8; v < 248; v++) worst = Math.max(worst, Math.abs(a[v] - b[v]));
     assert.ok(worst < 3, `frame ${i}: 15% outliers move the curve by ${worst.toFixed(2)} levels at most`);
   }
+});
+
+test("misregistered overlaps don't flatten the frames away from the reference", () => {
+  // Eight hand-held frames, one exposure, one rendering. Swaying trees and
+  // parallax mean a sample and its match see slightly different scene points
+  // in both frames. Fitted naively, shrinking every non-reference slope
+  // shrinks those residuals, so the row away from the reference came out
+  // flattened and lifted toward white (green-label 16 mm row: slopes 0.5-0.8).
+  const n = 8;
+  const mid = n >> 1;
+  const truths: FrameTruth[] = Array.from({ length: n }, () => ({ gain: 1, gamma: 1, wb: NEUTRAL }));
+  const rnd = lcg(21);
+  const jitter = () => Math.exp(0.25 * (rnd() + rnd() + rnd() - 1.5) * 2);
+  const samples: PhotoSample[] = [];
+  for (let i = 0; i + 1 < n; i++)
+    for (let k = 0; k < 3000; k++) {
+      const L = sceneLuma(rnd);
+      const t = rnd();
+      const ri = 0.45 + 0.55 * t;
+      const rj = 1 - 0.55 * t;
+      const li = encode(L * jitter(), ri, truths[i], { a: 0, b: 0 });
+      const lj = encode(L * jitter(), rj, truths[i + 1], { a: 0, b: 0 });
+      if (li < 6 || li > 250 || lj < 6 || lj > 250) continue;
+      samples.push({ i, j: i + 1, li, lj, ri, rj, ci: [li, li, li], cj: [lj, lj, lj] });
+    }
+  const model = fitPhotometry(samples, n, mid, new Array(n).fill(1));
+  for (let i = 0; i < n; i++) {
+    const t = lumaTable(model.curves[i]);
+    let worst = 0;
+    for (let v = 20; v < 235; v++) worst = Math.max(worst, Math.abs(t[v] - v));
+    // Clipping at 250 drops the brightest noisy matches, which leaves an
+    // exposure drift of a few hundredths of a stop per frame at this noise.
+    assert.ok(Math.abs(model.curves[i].b - 1) < 0.05, `frame ${i} keeps its contrast (slope ${model.curves[i].b.toFixed(3)})`);
+    assert.ok(worst < 15, `frame ${i} renders like the reference (worst ${worst.toFixed(1)} levels)`);
+  }
+});
+
+/** Overlap samples where, in the listed pairs, `share` of frame j's matches
+ *  see something darker than frame i did: a trunk or branch close to a lens
+ *  swung hand-held, so its parallax puts it over different background. */
+function occludedSamples(n: number, truths: FrameTruth[], occluded: number[], share: number, seed: number): PhotoSample[] {
+  const rnd = lcg(seed);
+  const out: PhotoSample[] = [];
+  for (let i = 0; i + 1 < n; i++)
+    for (let k = 0; k < 3000; k++) {
+      const L = sceneLuma(rnd);
+      const t = rnd();
+      const ri = 0.45 + 0.55 * t;
+      const rj = 1 - 0.55 * t;
+      const hidden = occluded.includes(i) && rnd() < share;
+      const li = encode(L, ri, truths[i], { a: 0, b: 0 });
+      const lj = encode(hidden ? L * 0.25 : L, rj, truths[i + 1], { a: 0, b: 0 });
+      if (li < 6 || li > 250 || lj < 6 || lj > 250) continue;
+      out.push({ i, j: i + 1, li, lj, ri, rj, ci: [li, li, li], cj: [lj, lj, lj] });
+    }
+  return out;
+}
+
+/** The stitcher's seed: each overlap's median luma ratio, chained along the
+ *  row and anchored at the reference (estimateExposureGamma). */
+function medianSeed(samples: PhotoSample[], n: number, mid: number): number[] {
+  const mult = [1];
+  for (let i = 0; i + 1 < n; i++) {
+    const ratios = samples.filter((s) => s.i === i).map((s) => s.li / s.lj).sort((a, b) => a - b);
+    mult.push(mult[i] * ratios[ratios.length >> 1]);
+  }
+  return mult.map((m) => m / mult[mid]);
+}
+
+/** Largest error, in levels, of frame `i` rendered through its fitted curve
+ *  against the reference's rendition of the same scene. */
+function renderError(model: ReturnType<typeof fitPhotometry>, i: number, truth: FrameTruth, ref: FrameTruth): number {
+  const t = lumaTable(model.curves[i]);
+  let worst = 0;
+  for (let L = 0.03; L < 0.9; L *= 1.05) {
+    const obs = encode(L, 0, truth, { a: 0, b: 0 });
+    const want = encode(L, 0, ref, { a: 0, b: 0 });
+    if (obs < 8 || obs > 248 || want < 8 || want > 248) continue;
+    worst = Math.max(worst, Math.abs(t[Math.round(obs)] - want));
+  }
+  return worst;
+}
+
+test("a close trunk in the overlaps doesn't re-expose frames the camera exposed alike", () => {
+  // Green-label 16 mm row: one exposure throughout, but a tree trunk metres
+  // from the lens darkens more than half of two overlaps. Read as exposure, it
+  // lifted half the row 2.5× toward white. The camera's record says the
+  // frames match, and the fit must keep to it.
+  const n = 8;
+  const mid = n >> 1;
+  const truths: FrameTruth[] = Array.from({ length: n }, () => ({ gain: 1, gamma: 1, wb: NEUTRAL }));
+  const samples = occludedSamples(n, truths, [1, 3], 0.6, 31);
+  const model = fitPhotometry(samples, n, mid, medianSeed(samples, n, mid), new Array(n).fill(1));
+  for (let i = 0; i < n; i++) {
+    const worst = renderError(model, i, truths[i], truths[mid]);
+    assert.ok(worst < 8, `frame ${i} stays as exposed (worst ${worst.toFixed(1)} levels)`);
+  }
+});
+
+test("clean overlaps still correct an exposure the camera record doesn't show", () => {
+  // One frame was developed half a stop brighter: EXIF can't see a develop
+  // edit, the overlaps can, and clean overlaps must win.
+  const n = 5;
+  const mid = 2;
+  const truths: FrameTruth[] = Array.from({ length: n }, (_, i) => ({ gain: i === 3 ? 1.41 : 1, gamma: 1, wb: NEUTRAL }));
+  const samples = makeSamples(n, truths, { a: 0, b: 0 });
+  const model = fitPhotometry(samples, n, mid, new Array(n).fill(1), new Array(n).fill(1));
+  for (let i = 0; i < n; i++) {
+    const worst = renderError(model, i, truths[i], truths[mid]);
+    assert.ok(worst < 8, `frame ${i} matches the reference (worst ${worst.toFixed(1)} levels)`);
+  }
+});
+
+test("holdHighlights keeps a row shot on auto ISO from lifting bright frames past white", () => {
+  // Green-label 16 mm row: auto ISO gave the forest frames 2.3 stops more
+  // exposure than the frames of the bright valley. Matched to the forest
+  // frame in the middle, the valley frames were lifted 2.3 stops and their
+  // sky and hills went white. The whole row moves down together instead: the
+  // frames still agree, and the most-lifted frame's white stays white.
+  const n = 3;
+  const mid = 1;
+  const truths: FrameTruth[] = [
+    { gain: 0.2, gamma: 1, wb: NEUTRAL },
+    { gain: 1, gamma: 1, wb: NEUTRAL },
+    { gain: 0.5, gamma: 1, wb: NEUTRAL },
+  ];
+  const samples = makeSamples(n, truths, { a: 0, b: 0 });
+  const model = holdHighlights(fitPhotometry(samples, n, mid, truths.map((t) => 1 / t.gain)));
+  const tables = model.curves.map(lumaTable);
+  for (let i = 0; i < n; i++) assert.ok(tables[i][250] <= 252, `frame ${i}: white stays white (250 → ${tables[i][250].toFixed(1)})`);
+  assert.ok(tables[0][250] > 235, `the most-lifted frame's white reaches white (${tables[0][250].toFixed(1)})`);
+  for (let L = 0.03; L < 0.2; L *= 1.1) {
+    const seen = truths.map((t, i) => tables[i][Math.round(encode(L, 0, t, { a: 0, b: 0 }))]);
+    assert.ok(Math.max(...seen) - Math.min(...seen) < 4, `frames still agree at L=${L.toFixed(3)} (${seen.map((v) => v.toFixed(1)).join(", ")})`);
+  }
+});
+
+test("holdHighlights leaves a row nothing was lifted in alone", () => {
+  const n = 3;
+  const truths: FrameTruth[] = [
+    { gain: 1, gamma: 1, wb: NEUTRAL },
+    { gain: 1, gamma: 1, wb: NEUTRAL },
+    { gain: 1.6, gamma: 1, wb: NEUTRAL },
+  ];
+  const fitted = fitPhotometry(makeSamples(n, truths, { a: 0, b: 0 }), n, 1, truths.map((t) => 1 / t.gain));
+  const held = holdHighlights(fitted);
+  for (let i = 0; i < n; i++) assert.deepEqual(held.curves[i], fitted.curves[i]);
 });
 
 test("white-balance drift becomes bounded per-channel gains, chained to the reference", () => {

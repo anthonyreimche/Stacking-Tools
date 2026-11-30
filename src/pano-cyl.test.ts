@@ -6,6 +6,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { gunzipSync } from "node:zlib";
+import { readFileSync } from "node:fs";
 
 import type { CV, Mat } from "./cv.ts";
 import {
@@ -17,6 +19,8 @@ import {
   planarFromCylinderMaps,
   estimateExposureGamma,
   planStrips,
+  blurRenormMasks,
+  seamMasks,
   stitchCylindrical,
   type CylFrameSource,
 } from "./pano-cyl.ts";
@@ -130,7 +134,79 @@ test("planStrips covers the canvas, adapts depth, respects the budget", () => {
   assert.ok(wide!.levels < 6 && wide!.levels >= 3, `adaptive levels (${wide!.levels})`);
 });
 
-test("end-to-end: cylindrical stitch reconstructs a known unwrapped scene", async () => {
+test("seamMasks keeps hikers whole when hand-held parallax misregisters the texture around them", () => {
+  // Real low-res warps of two frames from a hand-held stairway row (yellow
+  // label, 2020 06 14), cropped: u16 width, u16 height, frame 0 and 1 RGB,
+  // then their coverage. Close railings and foliage shift between the shots,
+  // so compared sharp the frames disagreed everywhere and the cut lost sight
+  // of the hikers: it split the man in the blue cap at the waist and left a
+  // sliver of the red hat. Each hiker must come from one frame.
+  const buf = gunzipSync(readFileSync(new URL("./test-support/stairway-hikers.bin.gz", import.meta.url)));
+  const W = buf.readUInt16LE(0);
+  const H = buf.readUInt16LE(2);
+  let at = 4;
+  const take = (n: number) => buf.subarray(at, (at += n));
+  const warps = [take(W * H * 3), take(W * H * 3)].map((b) => cv.matFromArray(H, W, cv.CV_8UC3, b));
+  const covs = [take(W * H), take(W * H)].map((b) => cv.matFromArray(H, W, cv.CV_8UC1, b));
+  const masks = seamMasks(cv, warps, covs);
+  const hikers: Record<string, [number, number, number, number]> = {
+    "red hat": [62, 110, 115, 240],
+    "blue cap": [95, 78, 120, 125],
+  };
+  for (const [name, [x0, y0, x1, y1]] of Object.entries(hikers)) {
+    let own0 = 0;
+    let own1 = 0;
+    for (let y = y0; y < y1; y++)
+      for (let x = x0; x < x1; x++) {
+        if (masks[0].data32F[y * W + x] > 0.5) own0++;
+        else own1++;
+      }
+    assert.ok(Math.min(own0, own1) / (own0 + own1) < 0.01, `${name} hiker from one frame (${own0} px of frame 0, ${own1} of frame 1)`);
+  }
+  for (const m of [...warps, ...covs, ...masks]) m.delete();
+});
+
+test("blurRenormMasks keeps a cloud that drifted between frames whole at the coarse levels", () => {
+  // Two frames cover a low-res canvas of sky; the seam runs down x = 80. A
+  // cloud sits just past the seam in frame 1 and had drifted out of frame 0's
+  // view. The wide coarse cross-fade mixed it with frame 0's clear sky — a
+  // translucent ghost cloud (the red-label 16 mm row). Where the sky agrees,
+  // the cross-fade must stay wide and smooth.
+  const W = 160;
+  const H = 120;
+  const SEAM = 80;
+  const sky = [70, 130, 210];
+  const cloud = { x: SEAM + 10, y: 80, r: 9 };
+  const warp = (withCloud: boolean): Mat => {
+    const m = new cv.Mat(H, W, cv.CV_8UC3, new cv.Scalar(...sky));
+    const d = m.data;
+    if (withCloud)
+      for (let y = 0; y < H; y++)
+        for (let x = 0; x < W; x++)
+          if (Math.hypot(x - cloud.x, y - cloud.y) <= cloud.r) d.set([235, 238, 242], (y * W + x) * 3);
+    return m;
+  };
+  const owner = (i: number): Mat => {
+    const m = new cv.Mat(H, W, cv.CV_32FC1, new cv.Scalar(0));
+    const d = m.data32F;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) d[y * W + x] = (x < SEAM) === (i === 0) ? 1 : 0;
+    return m;
+  };
+  const covs = [0, 1].map(() => new cv.Mat(H, W, cv.CV_8UC1, new cv.Scalar(255)));
+  const warps = [warp(false), warp(true)];
+  const masks = [owner(0), owner(1)];
+  const coarse = blurRenormMasks(cv, masks, covs, warps);
+  const w1 = (x: number, y: number) => coarse[1].data32F[y * W + x];
+  assert.ok(w1(cloud.x, cloud.y) > 0.97, `cloud keeps its frame (${w1(cloud.x, cloud.y).toFixed(3)})`);
+  assert.ok(w1(cloud.x - cloud.r + 1, cloud.y) > 0.97, `cloud edge too (${w1(cloud.x - cloud.r + 1, cloud.y).toFixed(3)})`);
+  assert.ok(w1(SEAM + 4, 15) > 0.2 && w1(SEAM + 4, 15) < 0.8, `clear sky still cross-fades (${w1(SEAM + 4, 15).toFixed(3)})`);
+  for (const m of [...covs, ...warps, ...masks, ...coarse]) m.delete();
+});
+
+/** Three frames of a known unwrapped scene panned across a cylinder, with
+ *  every real-world defect that shows as ghosting, stepped seams or
+ *  brightness bands when unhandled. */
+function synthPanRow(): { frames: Mat[]; texture: Mat; FW: number; FH: number; f: number } {
   // Unwrapped scene texture (rich random blocks so ORB matches).
   const TW = 900, TH = 240;
   let seed = 24681357;
@@ -195,6 +271,12 @@ test("end-to-end: cylindrical stitch reconstructs a known unwrapped scene", asyn
       }
     return frame;
   });
+
+  return { frames, texture, FW, FH, f };
+}
+
+test("end-to-end: cylindrical stitch reconstructs a known unwrapped scene", async () => {
+  const { frames, texture, FW, FH, f } = synthPanRow();
 
   const sources: CylFrameSource[] = frames.map((frame) => ({
     width: FW,
@@ -289,6 +371,52 @@ test("end-to-end: cylindrical stitch reconstructs a known unwrapped scene", asyn
     assert.ok(Math.abs(got - ref) / ref < 0.04, `${name} ${got.toFixed(3)} matches the reference frame's ${ref.toFixed(3)}`);
   }
 
+  frames.forEach((m) => m.delete());
+  texture.delete();
+});
+
+test("end-to-end: a row tilted floor to ceiling stitches tall, from portrait frames", async () => {
+  // The same row with the camera held on its side: portrait frames sweeping
+  // up and down (a round room from floor to dome, a shore from rocks to sky).
+  // It came out as the thin band all three frames share, or not at all, and
+  // portrait frames read their EXIF focal against the short side.
+  const { frames: across, texture, FW, FH, f } = synthPanRow();
+  const frames = across.map((m) => {
+    // A quarter turn anticlockwise: the sweep now runs up the sensor.
+    const out = new cv.Mat(FW, FH, cv.CV_8UC3);
+    for (let y = 0; y < FH; y++)
+      for (let x = 0; x < FW; x++) out.data.set(m.data.subarray((y * FW + x) * 3, (y * FW + x) * 3 + 3), ((FW - 1 - x) * FH + y) * 3);
+    m.delete();
+    return out;
+  });
+  const sources: CylFrameSource[] = frames.map((frame) => ({
+    width: FH,
+    height: FW,
+    focal35: (f / FW) * 36, // the 35 mm equivalent refers to the long side
+    decodeRows: (sy: number, sh: number) => {
+      const roi = frame.roi(new cv.Rect(0, sy, FH, sh));
+      const out = roi.clone();
+      roi.delete();
+      return Promise.resolve(out);
+    },
+    decodeSmall: () => Promise.resolve(frame.clone()),
+  }));
+  const geometry: { focalSmall?: number } = {};
+  const { canvasW, canvasH, quarterTurn } = await stitchCylindrical(cv, sources, {
+    nfeatures: 3000,
+    straighten: true,
+    seams: true,
+    memoryBudget: 20e6,
+    emitStrip: () => undefined,
+    onDebug: (stage, info) => {
+      if (stage === "geometry") geometry.focalSmall = info.focalSmall as number;
+    },
+  });
+  assert.equal(quarterTurn, true, "stitched as a row across, to be turned upright");
+  const cylW = cylinderSize(FW, FH, f).w;
+  assert.ok(canvasW > cylW * 1.7, `the sweep spans ~3 frames (${canvasW} vs a frame's ${cylW})`);
+  assert.ok(canvasH > FH * 0.7, `the frames' width survives the crop (${canvasH})`);
+  assert.ok(Math.abs(geometry.focalSmall! - f) / f < 0.03, `focal ${geometry.focalSmall!.toFixed(1)} ≈ ${f}`);
   frames.forEach((m) => m.delete());
   texture.delete();
 });

@@ -15,10 +15,13 @@ import {
   rotationFromHomography,
   bundleAdjust,
   waveCorrect,
+  sweepAcross,
   yawOf,
   centerYaw,
   distortNorm,
   undistortNorm,
+  lensReaches,
+  lensFoldRadius,
   type BAPair,
   type Mat3,
   type Vec3,
@@ -185,6 +188,93 @@ test("bundleAdjust holds the EXIF focal when matches only cover the ground", () 
   }
 });
 
+// The 16 mm portrait frames of a hand-held row (2670 × 4000, red-label set
+// in the app): their corner sits 1.297 focal lengths from the centre.
+const PORTRAIT_CORNER = 1.297;
+
+test("lensReaches tells a lens that folds before the frame corner from one that maps it one-to-one", () => {
+  // The fit the full-size run gave: the r⁴ term turns the model back at
+  // r ≈ 1.10, so the corners were smeared outward along radii.
+  assert.equal(lensReaches(3.1e-5, -0.0556, PORTRAIT_CORNER), false);
+  // The preview's fit of the same lens: barrel, steadily increasing.
+  assert.equal(lensReaches(-0.133, 0.0153, PORTRAIT_CORNER), true);
+  assert.equal(lensReaches(0, 0, PORTRAIT_CORNER), true);
+});
+
+test("lensFoldRadius is where the lens model stops increasing", () => {
+  assert.equal(lensFoldRadius(-0.133, 0.0153), Infinity);
+  const r = lensFoldRadius(0, -0.0556);
+  assert.ok(Math.abs(r - Math.pow(1 / (5 * 0.0556), 0.25)) < 0.01, `fold at ${r.toFixed(3)}`);
+});
+
+/** Distorted radius where a lens model folds (Infinity when it never does). */
+const foldsAt = (k1: number, k2: number): number => {
+  const r = lensFoldRadius(k1, k2);
+  return isFinite(r) ? r * (1 + k1 * r * r + k2 * r ** 4) : Infinity;
+};
+
+test("bundleAdjust won't fold the lens inside the frame, even when the matches ask for it", () => {
+  // Matches made by a lens that turns back at r ≈ 1.10 — the fit the full-size
+  // run fell into — stop short of the 1.297 corner. Fitted freely they buy a
+  // model that smears the corners outward; held to the frame they must not.
+  const f = 556;
+  const W = 801;
+  const H = 1200;
+  const corner = Math.hypot(W / 2, H / 2);
+  const truth: Mat3[] = [0, 28, 56].map((yaw, i) => m3Mul(expSO3([0, deg(yaw), 0]), expSO3([0, 0, deg(i % 2 ? -0.5 : 0.4)])));
+  const pairs = synthPairs(truth, f, W, H, 250, 0.4, 0, -0.0556);
+  const init = truth.map((R, i) => (i === 0 ? expSO3([0, 0, 0]) : m3Mul(expSO3([deg(0.4), deg(-1), deg(0.3)]), R)));
+  const ba = bundleAdjust(pairs, init, f, { focal: 0.05, k1: 1, k2: 0.05, frameRadius: corner });
+  assert.ok(foldsAt(ba.k1, ba.k2) >= corner / ba.f, `k1 ${ba.k1.toFixed(3)} k2 ${ba.k2.toFixed(4)} fold at ${foldsAt(ba.k1, ba.k2).toFixed(3)}, past the ${(corner / ba.f).toFixed(3)} corner`);
+});
+
+/** Spread, in degrees, of the frames' viewing directions across and up/down. */
+function sweep(Rs: Mat3[]): { across: number; upDown: number } {
+  const yaws = Rs.map((R) => (Math.atan2(R[2], R[8]) * 180) / Math.PI);
+  const pitches = Rs.map((R) => (Math.asin(Math.max(-1, Math.min(1, R[5]))) * 180) / Math.PI);
+  return { across: Math.max(...yaws) - Math.min(...yaws), upDown: Math.max(...pitches) - Math.min(...pitches) };
+}
+
+test("sweepAcross turns a floor-to-ceiling sweep into a row, and says so", () => {
+  // A round room shot from the floor up to the dome (2024 01 04): the row is
+  // vertical. Stitched on an upright cylinder it kept only the band all
+  // three frames share, and a shoreline tilted from rocks to sky came out
+  // with its horizon bent into a bowl.
+  const rig = [0, 30, 60].map((t, i) => m3Mul(expSO3([deg(-t), 0, 0]), expSO3([0, deg(i * 0.4), 0])));
+  const { Rs, quarterTurn } = sweepAcross(rig);
+  assert.equal(quarterTurn, true);
+  const s = sweep(Rs);
+  assert.ok(s.across > 55 && s.upDown < 3, `now a row (across ${s.across.toFixed(1)}°, up/down ${s.upDown.toFixed(1)}°)`);
+});
+
+test("sweepAcross leaves a side-to-side row alone", () => {
+  const rig = [0, 30, 60].map((y, i) => m3Mul(expSO3([0, deg(y), 0]), expSO3([deg(i * 0.5), 0, 0])));
+  const { Rs, quarterTurn } = sweepAcross(rig);
+  assert.equal(quarterTurn, false);
+  Rs.forEach((R, i) => assert.deepEqual(R, rig[i]));
+});
+
+test("bundleAdjust held to the frame still finds a barrel lens whose matches miss the corners", () => {
+  // The preview's fit of the 16 mm lens. Featureless sky leaves the corners
+  // unmatched; holding the lens to the frame must not cost the true answer.
+  const f = 556;
+  const W = 801;
+  const H = 1200;
+  const corner = Math.hypot(W / 2, H / 2);
+  const truth: Mat3[] = [0, 28, 56, 84].map((yaw, i) => m3Mul(expSO3([deg(i % 2 ? 1.5 : -1), deg(yaw), 0]), expSO3([0, 0, deg(i % 2 ? -0.5 : 0.4)])));
+  const pairs = synthPairs(truth, f, W, H, 250, 0.4, -0.133, 0.0153).map((pair) => ({
+    ...pair,
+    pts: pair.pts.filter((p) => Math.hypot(p.xi, p.yi) < 0.8 * corner && Math.hypot(p.xj, p.yj) < 0.8 * corner),
+  }));
+  const init = truth.map((R, i) => (i === 0 ? expSO3([0, 0, 0]) : m3Mul(expSO3([deg(0.4), deg(-1), deg(0.3)]), R)));
+  for (const fInit of [f * 0.96, f * 1.04]) {
+    const ba = bundleAdjust(pairs, init, fInit, { focal: 0.15, k1: 1, k2: 0.05, frameRadius: corner });
+    assert.ok(ba.rmse < 0.6, `fits (rmse ${ba.rmse.toFixed(2)})`);
+    assert.ok(Math.abs(ba.f - f) / f < 0.01, `focal ${ba.f.toFixed(1)}`);
+    assert.ok(Math.abs(ba.k1 + 0.133) < 0.02, `k1 ${ba.k1.toFixed(3)}`);
+  }
+});
+
 test("distortNorm/undistortNorm invert each other at wide-angle radii", () => {
   for (const [k1, k2] of [[-0.18, 0.03], [0.1, -0.02], [0, 0]]) {
     for (const r of [0.1, 0.4, 0.7]) {
@@ -226,6 +316,36 @@ test("waveCorrect levels a uniformly rolled rig; centerYaw zeroes the anchor", (
   }
   const centred = centerYaw(levelled, 1);
   assert.ok(Math.abs(yawOf(centred[1])) < 1e-9, "anchor yaw zeroed");
+});
+
+/** A camera from its world x-axis and forward axis (y = z × x, re-orthonormalized). */
+function cameraFrom(x: Vec3, z: Vec3): Mat3 {
+  const y: Vec3 = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]];
+  return so3Orthonormalize([x[0], y[0], z[0], x[1], y[1], z[1], x[2], y[2], z[2]]);
+}
+
+test("waveCorrect keeps frames that barely pan looking at the horizon", () => {
+  // The six cameras the bundle adjustment gave in the app for a panorama
+  // merged with its own five source frames: one view, under a degree of
+  // jitter. Their x-axes sweep nothing, so they can't say where up is, and
+  // reading "up" off the noise turned the cameras to face along the
+  // cylinder's axis (a 10372 × 10374 canvas from 3000 × 2000 frames).
+  const xs: Vec3[] = [[1, 0, 0], [0.9999, -0.0109, -0.0026], [0.9999, -0.0121, -0.0053], [0.9999, -0.0123, -0.0032], [0.9999, -0.0124, -0.001], [0.9999, -0.0131, 0.0009]];
+  const zs: Vec3[] = [[0, 0, 1], [0.0025, -0.0052, 1], [0.0053, -0.0017, 1], [0.0032, 0.0034, 1], [0.001, 0.0041, 1], [-0.0007, 0.0081, 1]];
+  const levelled = waveCorrect(xs.map((x, i) => cameraFrom(x, zs[i])));
+  for (const R of levelled) assert.ok(Math.abs(R[5]) < 0.02, `forward axis stays level (world-y ${R[5].toFixed(3)})`);
+});
+
+test("waveCorrect leaves an upright panorama tilted as shot, only levelling its roll", () => {
+  // Tilting up a tower: the x-axes stay put (bar roll jitter), so the sweep
+  // gives no horizon and the tilt between frames must survive.
+  const jitter = [0.3, -0.2, 0.25];
+  const rig = [0, 20, 40].map((t, i) => m3Mul(expSO3([deg(-t), 0, 0]), expSO3([0, 0, deg(jitter[i])])));
+  const levelled = waveCorrect(rig);
+  levelled.forEach((R, i) => {
+    assert.ok(Math.abs(R[5] - rig[i][5]) < 0.02, `frame ${i} keeps its tilt (world-y ${R[5].toFixed(3)} vs ${rig[i][5].toFixed(3)})`);
+    assert.ok(Math.abs(R[3]) < 0.01, `frame ${i} x-axis level (${R[3].toFixed(4)})`);
+  });
 });
 
 test("largestInteriorRect finds the full-coverage core of a bowtie mask", () => {

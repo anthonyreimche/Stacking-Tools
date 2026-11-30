@@ -60,7 +60,7 @@ export const DEFAULT_OPTIONS: StackOptions = {
   mode: "focus",
   output: "tiff16",
   // 4000 px long edge by default: float pyramids at modern full sensor
-  // resolution (30-60 MP) exceed the wasm 2 GB heap. "Full resolution" stays
+  // resolution (30-60 MP) exceed the 1 GB wasm heap. "Full resolution" stays
   // selectable; the preflight check turns a doomed run into a clear message.
   processingLongEdge: 4000,
   jpegQuality: 0.92,

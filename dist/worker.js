@@ -1510,6 +1510,7 @@
   var CURVATURE_RANGE = [-0.5, 0.5];
   var VIGNETTE_FLOOR = 0.25;
   var CHANNEL_GAIN_RANGE = [0.8, 1.25];
+  var LIFT_TOLERANCE = 4e-3;
   var clampTo = (v, [lo, hi]) => v < lo ? lo : v > hi ? hi : v;
   function evalCurve(c, x) {
     const u = x - X0;
@@ -1543,9 +1544,10 @@
     for (let r = 0; r < n; r++) x[r] = m[r * w + n] / m[r * w + r];
     return x;
   }
-  function fitPhotometry(samples, n, mid, initGain) {
+  function fitPhotometry(samples, n, mid, initGain, exifGain) {
+    const seed = exifGain && exifGain.length === n && exifGain.every((g) => g != null && g > 0) ? exifGain : initGain;
     const curves = Array.from({ length: n }, (_, i) => ({
-      a: X0 + (i === mid ? 0 : Math.log(Math.max(1e-3, initGain[i] ?? 1))),
+      a: X0 + (i === mid ? 0 : Math.log(Math.max(1e-3, seed[i] ?? 1))),
       b: 1,
       c: 0
     }));
@@ -1569,23 +1571,40 @@
       if (trim && ae > TRIM_LOG) return 0;
       return ae > HUBER_LOG ? HUBER_LOG / ae : 1;
     };
+    const theta = new Float64Array(dim);
     const row = [];
     for (let iter = 0; iter < ITERATIONS; iter++) {
       const trim = iter >= TRIM_AFTER;
       const N = new Float64Array(dim * W);
+      for (let i = 0; i < n; i++) if (i !== mid) theta.set([curves[i].a, curves[i].b, curves[i].c], free(i) * 3);
+      theta[m] = vig.a;
+      theta[m + 1] = vig.b;
       for (let k = 0; k < usable.length; k++) {
         const s = usable[k];
-        const w = weight(residual(k), trim);
+        const x = xs[k];
+        const y = ys[k];
+        const di = curves[s.i].b + 2 * curves[s.i].c * x;
+        const dj = curves[s.j].b + 2 * curves[s.j].c * y;
+        const scale = Math.sqrt(0.5 * (di * di + dj * dj));
+        const e = residual(k);
+        const r = e / scale;
+        const w = weight(r, trim);
         if (w === 0) continue;
+        const q = e / (2 * scale * scale * scale);
         row.length = 0;
-        let cst = 0;
-        if (s.i === mid) cst += X0 + xs[k];
-        else row.push({ k: free(s.i) * 3, v: 1 }, { k: free(s.i) * 3 + 1, v: xs[k] }, { k: free(s.i) * 3 + 2, v: xs[k] * xs[k] });
-        if (s.j === mid) cst -= X0 + ys[k];
-        else row.push({ k: free(s.j) * 3, v: -1 }, { k: free(s.j) * 3 + 1, v: -ys[k] }, { k: free(s.j) * 3 + 2, v: -ys[k] * ys[k] });
+        if (s.i !== mid) {
+          const o = free(s.i) * 3;
+          row.push({ k: o, v: 1 / scale }, { k: o + 1, v: x / scale - q * di }, { k: o + 2, v: x * x / scale - 2 * q * di * x });
+        }
+        if (s.j !== mid) {
+          const o = free(s.j) * 3;
+          row.push({ k: o, v: -1 / scale }, { k: o + 1, v: -y / scale - q * dj }, { k: o + 2, v: -(y * y) / scale - 2 * q * dj * y });
+        }
         const ri2 = s.ri * s.ri;
         const rj2 = s.rj * s.rj;
-        row.push({ k: m, v: rj2 - ri2 }, { k: m + 1, v: rj2 * rj2 - ri2 * ri2 });
+        row.push({ k: m, v: (rj2 - ri2) / scale }, { k: m + 1, v: (rj2 * rj2 - ri2 * ri2) / scale });
+        let cst = r;
+        for (const a of row) cst -= a.v * theta[a.k];
         for (const a of row) {
           N[a.k * W + dim] -= w * a.v * cst;
           for (const b of row) N[a.k * W + b.k] += w * a.v * b.v;
@@ -1621,6 +1640,12 @@
       }
     }
     return { curves, vignette: vig, mid };
+  }
+  function holdHighlights(model) {
+    const white = -X0;
+    const lift = Math.max(0, ...model.curves.map((c) => c.a + c.b * white + c.c * white * white));
+    if (lift < LIFT_TOLERANCE) return model;
+    return { ...model, curves: model.curves.map((c) => ({ ...c, a: c.a - lift })) };
   }
   function vignetteFactor(v, r) {
     return Math.exp(-logV(v, r));
@@ -1988,7 +2013,33 @@
     }
     return { x: xu, y: yu };
   }
+  var MIN_LENS_SLOPE = 0.25;
+  function radiusAtSlope(k1, k2, slope) {
+    const a = 5 * k2;
+    const b = 3 * k1;
+    const c = 1 - slope;
+    let s = Infinity;
+    if (Math.abs(a) < 1e-12) {
+      if (b < 0) s = -c / b;
+    } else {
+      const disc = b * b - 4 * a * c;
+      if (disc >= 0) {
+        const q = Math.sqrt(disc);
+        for (const root of [(-b - q) / (2 * a), (-b + q) / (2 * a)]) if (root > 0 && root < s) s = root;
+      }
+    }
+    return Math.sqrt(s);
+  }
+  function lensFoldRadius(k1, k2) {
+    return radiusAtSlope(k1, k2, 0);
+  }
+  function lensShortfall(k1, k2, rd) {
+    const r = radiusAtSlope(k1, k2, MIN_LENS_SLOPE);
+    if (!isFinite(r)) return 0;
+    return Math.max(0, rd - r * (1 + k1 * r * r + k2 * r ** 4));
+  }
   var HUBER_PX = 4;
+  var LENS_REACH_WIDTH = 0.01;
   var K_MAX = 0.8;
   function solveDamped(A, b, m, lambda) {
     const L = new Float64Array(m * m);
@@ -2021,7 +2072,7 @@
     const n = rInit.length;
     const m = 3 + 3 * (n - 1);
     const nData = pairs.reduce((s, p2) => s + p2.pts.length, 0) * 2;
-    const nRes = nData + (priors ? 3 : 0);
+    const nRes = nData + (priors ? 3 : 0) + (priors?.frameRadius ? 1 : 0);
     const priorWeight = (width) => Math.sqrt(nData) / width;
     const p0 = new Float64Array(m);
     p0[0] = fInit;
@@ -2069,6 +2120,8 @@
         out[k++] = priorWeight(priors.focal) * Math.log(f / fInit);
         out[k++] = priorWeight(priors.k1) * k1;
         out[k++] = priorWeight(priors.k2) * k2;
+        if (priors.frameRadius)
+          out[k++] = priorWeight(LENS_REACH_WIDTH) * lensShortfall(k1, k2, priors.frameRadius / f);
       }
     };
     const r = new Float64Array(nRes);
@@ -2151,7 +2204,7 @@
       rmse: Math.sqrt(dataCost / Math.max(1, nData))
     };
   }
-  function minEigenvector(A) {
+  function symmetricEigen(A) {
     const a = [...A];
     let V = [...M3_I];
     for (let sweep = 0; sweep < 24; sweep++) {
@@ -2185,11 +2238,11 @@
       a.splice(0, 9, ...next);
       V = m3Mul(V, G);
     }
-    const evals = [a[0], a[4], a[8]];
-    let mi = 0;
-    if (evals[1] < evals[mi]) mi = 1;
-    if (evals[2] < evals[mi]) mi = 2;
-    return [V[mi], V[3 + mi], V[6 + mi]];
+    const order = [0, 1, 2].sort((i, j) => a[i * 4] - a[j * 4]);
+    return {
+      values: order.map((i) => a[i * 4]),
+      vectors: order.map((i) => [V[i], V[3 + i], V[6 + i]])
+    };
   }
   function rotationBetween(from, to) {
     const cross = [
@@ -2203,6 +2256,9 @@
     const angle = Math.atan2(s, c);
     return expSO3([cross[0] / s * angle, cross[1] / s * angle, cross[2] / s * angle]);
   }
+  var MIN_SWEEP = 3 * Math.PI / 180;
+  var MIN_SWEEP_SPREAD = MIN_SWEEP * MIN_SWEEP / 12;
+  var SWEEP_OVER_JITTER = 4;
   function waveCorrect(Rs) {
     const A = [0, 0, 0, 0, 0, 0, 0, 0, 0];
     for (const R of Rs) {
@@ -2210,12 +2266,19 @@
       for (let r = 0; r < 3; r++)
         for (let c = 0; c < 3; c++) A[r * 3 + c] += x[r] * x[c];
     }
-    let up = minEigenvector(A);
+    const { values, vectors } = symmetricEigen(A);
+    const swept = values[1] >= MIN_SWEEP_SPREAD * Rs.length && values[1] >= SWEEP_OVER_JITTER * values[0];
+    let up = swept ? vectors[0] : levelledUp(vectors[2]);
     let ySum = 0;
     for (const R of Rs) ySum += R[1] * up[0] + R[4] * up[1] + R[7] * up[2];
     if (ySum < 0) up = [-up[0], -up[1], -up[2]];
     const W = rotationBetween(up, [0, 1, 0]);
     return Rs.map((R) => so3Orthonormalize(m3Mul(W, R)));
+  }
+  function levelledUp(xAxis) {
+    const up = [-xAxis[1] * xAxis[0], 1 - xAxis[1] * xAxis[1], -xAxis[1] * xAxis[2]];
+    const len = Math.hypot(...up);
+    return [up[0] / len, up[1] / len, up[2] / len];
   }
   function yawOf(R) {
     return Math.atan2(R[2], R[8]);
@@ -2224,6 +2287,14 @@
     const y = yawOf(Rs[center]);
     const W = expSO3([0, -y, 0]);
     return Rs.map((R) => m3Mul(W, R));
+  }
+  function sweepAcross(Rs) {
+    const across = Rs.map((R) => Math.atan2(R[2], R[8]));
+    const upDown = Rs.map((R) => Math.asin(Math.max(-1, Math.min(1, R[5]))));
+    const spread = (a) => Math.max(...a) - Math.min(...a);
+    if (spread(upDown) <= spread(across)) return { Rs, quarterTurn: false };
+    const W = expSO3([0, 0, -Math.PI / 2]);
+    return { Rs: Rs.map((R) => m3Mul(W, R)), quarterTurn: true };
   }
 
   // src/pano-cyl.ts
@@ -2381,18 +2452,22 @@
         a[y * w + x] = m;
       }
   }
+  var DISAGREEMENT_SIGMA = 2;
   function seamMasks(cv, lowWarps, lowCovs) {
     const n = lowWarps.length;
     const w = lowCovs[0].cols;
     const h = lowCovs[0].rows;
     const owner = new Int16Array(w * h).fill(-1);
-    const grayData = lowWarps.map((m) => {
+    const grayData = [];
+    const softData = [];
+    for (const m of lowWarps) {
       const g = new cv.Mat();
       cv.cvtColor(m, g, cv.COLOR_RGB2GRAY);
-      const d = new Uint8Array(g.data);
+      grayData.push(new Uint8Array(g.data));
+      cv.GaussianBlur(g, g, new cv.Size(0, 0), DISAGREEMENT_SIGMA);
+      softData.push(new Uint8Array(g.data));
       g.delete();
-      return d;
-    });
+    }
     const covData = lowCovs.map((c) => new Uint8Array(c.data));
     const gradOf = (g) => {
       const out = new Float32Array(w * h);
@@ -2413,7 +2488,7 @@
         for (let p = 0; p < w * h; p++)
           if (covData[0][p] > 128) {
             owner[p] = 0;
-            mosaicGray[p] = grayData[0][p];
+            mosaicGray[p] = softData[0][p];
             mosaicGrad[p] = grads[0][p];
           }
         continue;
@@ -2438,7 +2513,7 @@
         for (let p = 0; p < w * h; p++)
           if (covData[i][p] > 128 && owner[p] === -1) {
             owner[p] = i;
-            mosaicGray[p] = grayData[i][p];
+            mosaicGray[p] = softData[i][p];
             mosaicGrad[p] = grads[i][p];
           }
         continue;
@@ -2458,7 +2533,7 @@
           const inMosaic = owner[p] >= 0;
           if (!(inNew && inMosaic)) continue;
           contested[b] = 1;
-          diff[b] = Math.abs(mosaicGray[p] - grayData[i][p]);
+          diff[b] = Math.abs(mosaicGray[p] - softData[i][p]);
           grad[b] = 0.5 * (mosaicGrad[p] + grads[i][p]);
           for (const [nx, ny] of [
             [x0 + x - 1, y0 + y],
@@ -2481,14 +2556,14 @@
           const p = (y0 + y) * w + (x0 + x);
           if (labels[y * bw + x]) {
             owner[p] = i;
-            mosaicGray[p] = grayData[i][p];
+            mosaicGray[p] = softData[i][p];
             mosaicGrad[p] = grads[i][p];
           }
         }
       for (let p = 0; p < w * h; p++)
         if (covData[i][p] > 128 && owner[p] === -1) {
           owner[p] = i;
-          mosaicGray[p] = grayData[i][p];
+          mosaicGray[p] = softData[i][p];
           mosaicGrad[p] = grads[i][p];
         }
     }
@@ -2538,7 +2613,9 @@
     return out;
   }
   var SMALL_EDGE = 1200;
-  function blurRenormMasks(cv, masks, covs) {
+  var AGREE_SPREAD = 8;
+  var DISAGREE_SPREAD = 24;
+  function blurRenormMasks(cv, masks, covs, lowWarps) {
     const rows = masks[0].rows;
     const cols = masks[0].cols;
     const k = Math.max(9, Math.round(Math.min(rows, cols) / 4) * 2 + 1);
@@ -2547,10 +2624,47 @@
       cv.GaussianBlur(m, b, new cv.Size(k, k), 0);
       return b;
     });
+    const gate = disagreementGate(cv, lowWarps, covs);
+    for (let i = 0; i < out.length; i++) {
+      const wide = out[i].data32F;
+      const own = masks[i].data32F;
+      for (let p = 0; p < gate.length; p++) wide[p] += gate[p] * (own[p] - wide[p]);
+    }
     const sum = new cv.Mat(rows, cols, cv.CV_32FC1, new cv.Scalar(1e-4));
     confineToCoverage(cv, out, covs, sum);
     sum.delete();
     return out;
+  }
+  function disagreementGate(cv, lowWarps, covs) {
+    const rows = covs[0].rows;
+    const cols = covs[0].cols;
+    const greys = lowWarps.map((m2) => {
+      const g = new cv.Mat();
+      cv.cvtColor(m2, g, cv.COLOR_RGB2GRAY);
+      cv.GaussianBlur(g, g, new cv.Size(3, 3), 0);
+      const d = new Uint8Array(g.data);
+      g.delete();
+      return d;
+    });
+    const covData = covs.map((c) => new Uint8Array(c.data));
+    const gate = new Float32Array(rows * cols);
+    for (let p = 0; p < gate.length; p++) {
+      let lo = 255;
+      let hi = 0;
+      for (let i = 0; i < greys.length; i++) {
+        if (covData[i][p] <= 128) continue;
+        lo = Math.min(lo, greys[i][p]);
+        hi = Math.max(hi, greys[i][p]);
+      }
+      gate[p] = clamp((hi - lo - AGREE_SPREAD) / (DISAGREE_SPREAD - AGREE_SPREAD), 0, 1);
+    }
+    dilateMax(gate, cols, rows, 3);
+    const m = cv.matFromArray(rows, cols, cv.CV_32FC1, gate);
+    cv.GaussianBlur(m, m, new cv.Size(5, 5), 0);
+    const soft = Float32Array.from(m.data32F);
+    m.delete();
+    for (let p = 0; p < soft.length; p++) if (gate[p] >= 1) soft[p] = 1;
+    return soft;
   }
   function coverageWeight(cv, cov) {
     const bin = new cv.Mat();
@@ -2598,7 +2712,7 @@
     }
     freeAll(...grays);
     let fSmall = 0;
-    const exifF = sources.map((s, i) => s.focal35 && s.focal35 > 0 ? s.focal35 / 36 * smalls[i].cols : 0).filter((v) => v > 0);
+    const exifF = sources.map((s, i) => s.focal35 && s.focal35 > 0 ? s.focal35 / 36 * Math.max(smalls[i].cols, smalls[i].rows) : 0).filter((v) => v > 0);
     if (exifF.length) {
       exifF.sort((a, b) => a - b);
       fSmall = exifF[exifF.length >> 1];
@@ -2655,7 +2769,8 @@
     const ba = bundleAdjust(baPairs, rInit, fSmall, {
       focal: exifF.length ? 0.05 : 0.15,
       k1: 1,
-      k2: 0.05
+      k2: 0.05,
+      frameRadius: Math.max(...smalls.map((s) => Math.hypot(s.cols / 2, s.rows / 2)))
     });
     opts.onDebug?.("geometry", {
       inliers: adjacent.map((mp) => mp.inliers),
@@ -2671,6 +2786,8 @@
     let Rs = ba.R;
     if (ba.rmse > 25) progress(0.3, "Alignment is approximate \u2014 expect soft overlaps");
     if (opts.straighten) Rs = waveCorrect(Rs);
+    const turned = sweepAcross(Rs);
+    Rs = turned.Rs;
     const mid = n >> 1;
     Rs = centerYaw(Rs, mid);
     const RTs = Rs.map(m3T);
@@ -2694,7 +2811,7 @@
         topV: -Infinity,
         bottomV: Infinity
       };
-      const sample = (x, y, edge) => {
+      const sample = (x, y) => {
         const und = undistortNorm((x - w / 2) / focalWork, (y - h / 2) / focalWork, k1, k2);
         const ray = [und.x, und.y, 1];
         const d = m3V(Rs[i], ray);
@@ -2705,17 +2822,21 @@
         span.maxU = Math.max(span.maxU, u);
         span.minV = Math.min(span.minV, v);
         span.maxV = Math.max(span.maxV, v);
-        if (edge === "top") span.topV = Math.max(span.topV, v);
-        if (edge === "bottom") span.bottomV = Math.min(span.bottomV, v);
+        return v;
       };
+      const edges = [[], [], [], []];
       for (let k = 0; k <= EDGE_SAMPLES; k++) {
         const x = k / EDGE_SAMPLES * w;
-        sample(x, 0, "top");
-        sample(x, h, "bottom");
         const y = k / EDGE_SAMPLES * h;
-        sample(0, y, "side");
-        sample(w, y, "side");
+        edges[0].push(sample(x, 0));
+        edges[1].push(sample(x, h));
+        edges[2].push(sample(0, y));
+        edges[3].push(sample(w, y));
       }
+      const mean = (a) => a.reduce((s2, v) => s2 + v, 0) / a.length;
+      const byHeight = [...edges].sort((a, b) => mean(a) - mean(b));
+      span.topV = Math.max(...byHeight[0]);
+      span.bottomV = Math.min(...byHeight[3]);
       return span;
     });
     const uOrigin0 = Math.min(...spans.map((s) => s.minU));
@@ -2772,9 +2893,14 @@
     const lowPixels = lowWarps.map((m) => new Uint8Array(m.data));
     const lowCoverage = lowCovs.map((c) => new Uint8Array(c.data));
     const samples = collectSamples(lowPixels, lowCoverage, lowRadius);
-    const model = fitPhotometry(samples, n, mid, expGamma);
+    const refExposure = sources[mid].exposure;
+    const exifGain = sources.map(
+      (s) => refExposure && s.exposure ? Math.pow(refExposure / s.exposure, 1 / EXPOSURE_GAMMA) : null
+    );
+    const model = fitPhotometry(samples, n, mid, expGamma, exifGain);
     const gains = fitChannelGains(samples, model, n, mid);
-    const corrections = frameCorrections(model, gains);
+    const output = holdHighlights(model);
+    const corrections = frameCorrections(output, gains);
     const correctedLow = [];
     for (let i = 0; i < n; i++) {
       const corrected = correctPixels(lowPixels[i], lowRadius[i], corrections[i]);
@@ -2787,7 +2913,7 @@
     opts.onDebug?.("photometry", {
       samples: samples.length,
       exposureInit: expGamma,
-      curves: model.curves,
+      curves: output.curves,
       vignette: model.vignette,
       gains,
       mismatchBefore: overlapMismatch(lowPixels, lowCoverage, lw, lh),
@@ -2800,7 +2926,7 @@
     progress(0.36, "Finding seams\u2026");
     const feathers = lowCovs.map((c) => coverageWeight(cv, c));
     const seamW = opts.seams ? seamMasks(cv, lowWarps, lowCovs) : null;
-    const seamCoarse = seamW ? blurRenormMasks(cv, seamW, lowCovs) : null;
+    const seamCoarse = seamW ? blurRenormMasks(cv, seamW, lowCovs, lowWarps) : null;
     freeAll(...lowWarps);
     let uOrigin = uOrigin0;
     let canvasW = canvasW0;
@@ -2955,7 +3081,7 @@
     }
     freeAll(...lowCovs, ...feathers, ...seamW ?? [], ...seamCoarse ?? []);
     progress(0.92, "Assembling\u2026");
-    return { canvasW, canvasH };
+    return { canvasW, canvasH, quarterTurn: turned.quarterTurn };
   }
   function triple3(cv, m) {
     const v = new cv.MatVector();
@@ -2989,6 +3115,7 @@
       sinTh[c] = Math.sin(th);
       cosTh[c] = Math.cos(th);
     }
+    const foldR2 = lensFoldRadius(k1, k2) ** 2;
     let yMin = Infinity;
     let yMax = -Infinity;
     for (let r = 0; r < outH; r++) {
@@ -3002,7 +3129,7 @@
         const py = RT[3] * dx + RT[4] * vv + RT[5] * dz;
         const pz = RT[6] * dx + RT[7] * vv + RT[8] * dz;
         const idx = r * outW + c;
-        if (pz < 0.05) {
+        if (pz < 0.05 || (px * px + py * py) / (pz * pz) >= foldR2) {
           mx[idx] = -1e4;
           my[idx] = -1e4;
           continue;
@@ -3425,7 +3552,7 @@
         lowCovs.push(cov);
       }
       seamWeights = seamMasks(cv, lowWarps, lowCovs);
-      seamCoarseW = blurRenormMasks(cv, seamWeights, lowCovs);
+      seamCoarseW = blurRenormMasks(cv, seamWeights, lowCovs, lowWarps);
       freeAll(...lowWarps, ...lowCovs);
       S.delete();
     }
@@ -3562,7 +3689,7 @@
           decodeSmall: (edge) => io.decodeSmall(input, edge)
         };
       });
-      const { canvasW, canvasH } = await stitchCylindrical(cv, sources, {
+      const { canvasW, canvasH, quarterTurn } = await stitchCylindrical(cv, sources, {
         nfeatures: FEATURE_COUNTS[opts.featureDensity],
         straighten: opts.panoStraighten,
         seams: opts.panoSeams,
@@ -3571,7 +3698,7 @@
         onProgress: stageProgress
       });
       onProgress(1, "Done");
-      return { kind: "strips", width: canvasW, height: canvasH };
+      return { kind: "strips", width: canvasW, height: canvasH, quarterTurn };
     }
     let hero;
     if (opts.mode === "focus") {
@@ -3737,7 +3864,7 @@
       const cv = await ensureCV(m.vendorUrl);
       const result = await runStack(cv, m.inputs, m.opts, progress, makeIO(cv));
       if ("kind" in result) {
-        postMessage({ type: "done-strips", width: result.width, height: result.height });
+        postMessage({ type: "done-strips", width: result.width, height: result.height, quarterTurn: result.quarterTurn });
       } else {
         postMessage({
           type: "done",

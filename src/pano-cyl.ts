@@ -36,9 +36,12 @@ import {
 import {
   collectSamples,
   fitPhotometry,
+  holdHighlights,
   fitChannelGains,
   frameCorrections,
   correctPixels,
+  type LumaCurve,
+  type Vignette,
 } from "./photometry.ts";
 import { samplesOf, to255Scale } from "./depth.ts";
 import {
@@ -58,9 +61,11 @@ import {
   m3V,
   rotationFromHomography,
   waveCorrect,
+  sweepAcross,
   yawOf,
   distortNorm,
   undistortNorm,
+  lensFoldRadius,
   type BAPair,
   type Mat3,
   type Vec3,
@@ -391,6 +396,10 @@ function dilateMax(a: Float32Array, w: number, h: number, r: number): void {
     }
 }
 
+/** Low-pass (low-res px) under which the seam compares frames: wider than
+ *  the texture shift between hand-held shots, narrower than a person. */
+const DISAGREEMENT_SIGMA = 2;
+
 /** Ownership masks via GRAPH-CUT seams (see graphcut.ts): each canvas pixel
  *  belongs to one frame, with the boundary free to take any shape — it routes
  *  around moving subjects and hides along gradients instead of slicing a
@@ -407,13 +416,21 @@ export function seamMasks(
   const h = lowCovs[0].rows;
   const owner = new Int16Array(w * h).fill(-1);
 
-  const grayData = lowWarps.map((m) => {
+  // Disagreement is read on a low-passed grey. Hand-held frames shift close
+  // texture (foliage, railings) by a pixel or two between shots; compared
+  // sharp, that reads as disagreement everywhere and the cut loses sight of
+  // what actually moved, slicing hikers in half. Low-passed, misregistered
+  // texture agrees and a moved subject still stands out.
+  const grayData: Uint8Array[] = [];
+  const softData: Uint8Array[] = [];
+  for (const m of lowWarps) {
     const g = new cv.Mat();
     cv.cvtColor(m, g, cv.COLOR_RGB2GRAY);
-    const d = new Uint8Array(g.data); // copy — heap growth detaches live views
+    grayData.push(new Uint8Array(g.data)); // copy — heap growth detaches live views
+    cv.GaussianBlur(g, g, new cv.Size(0, 0), DISAGREEMENT_SIGMA);
+    softData.push(new Uint8Array(g.data));
     g.delete();
-    return d;
-  });
+  }
   // Copied AFTER the allocations above for the same reason.
   const covData = lowCovs.map((c) => new Uint8Array(c.data));
 
@@ -440,7 +457,7 @@ export function seamMasks(
       for (let p = 0; p < w * h; p++)
         if (covData[0][p] > 128) {
           owner[p] = 0;
-          mosaicGray[p] = grayData[0][p];
+          mosaicGray[p] = softData[0][p];
           mosaicGrad[p] = grads[0][p];
         }
       continue;
@@ -466,7 +483,7 @@ export function seamMasks(
       for (let p = 0; p < w * h; p++)
         if (covData[i][p] > 128 && owner[p] === -1) {
           owner[p] = i;
-          mosaicGray[p] = grayData[i][p];
+          mosaicGray[p] = softData[i][p];
           mosaicGrad[p] = grads[i][p];
         }
       continue;
@@ -486,7 +503,7 @@ export function seamMasks(
         const inMosaic = owner[p] >= 0;
         if (!(inNew && inMosaic)) continue;
         contested[b] = 1;
-        diff[b] = Math.abs(mosaicGray[p] - grayData[i][p]);
+        diff[b] = Math.abs(mosaicGray[p] - softData[i][p]);
         grad[b] = 0.5 * (mosaicGrad[p] + grads[i][p]);
         // Hard seeds: contested pixels touching territory only one side holds.
         for (const [nx, ny] of [
@@ -513,7 +530,7 @@ export function seamMasks(
         const p = (y0 + y) * w + (x0 + x);
         if (labels[y * bw + x]) {
           owner[p] = i;
-          mosaicGray[p] = grayData[i][p];
+          mosaicGray[p] = softData[i][p];
           mosaicGrad[p] = grads[i][p];
         }
       }
@@ -521,7 +538,7 @@ export function seamMasks(
     for (let p = 0; p < w * h; p++)
       if (covData[i][p] > 128 && owner[p] === -1) {
         owner[p] = i;
-        mosaicGray[p] = grayData[i][p];
+        mosaicGray[p] = softData[i][p];
         mosaicGrad[p] = grads[i][p];
       }
   }
@@ -601,7 +618,31 @@ export interface CylOptions {
   onProgress?: (frac: number, msg: string) => void;
   /** Intermediate results (camera solve, photometric model, overlap
    *  mismatch) for diagnostics harnesses. */
-  onDebug?: (stage: "geometry" | "photometry", info: Record<string, unknown>) => void;
+  onDebug?: <S extends keyof CylDebug>(stage: S, info: CylDebug[S]) => void;
+}
+
+export interface CylDebug {
+  geometry: {
+    inliers: number[];
+    focalSmall: number;
+    focalInit: number;
+    k1: number;
+    k2: number;
+    rmse: number;
+  };
+  photometry: {
+    samples: number;
+    exposureInit: number[];
+    curves: LumaCurve[];
+    vignette: Vignette;
+    gains: number[][];
+    mismatchBefore: number[][];
+    mismatchAfter: number[][];
+    lowWidth: number;
+    lowHeight: number;
+    lowWarps: Uint8Array[];
+    lowCoverage: Uint8Array[];
+  };
 }
 
 /** Mean |Δ| between adjacent low-res warps where both cover, split into the
@@ -624,11 +665,21 @@ function overlapMismatch(pixels: Uint8Array[], coverage: Uint8Array[], w: number
 
 const SMALL_EDGE = 1200;
 
+/** Grey-level spread between overlapping frames (8-bit) at which they count
+ *  as agreeing, and at which they count as showing different things. */
+const AGREE_SPREAD = 8;
+const DISAGREE_SPREAD = 24;
+
 /** Widen ownership masks into a smooth partition: heavy blur, confined to each
  *  frame's coverage, then per-pixel renormalization back to a sum of 1 (a
  *  blur alone opens weight gaps that the blend normalization amplifies into
- *  bands). */
-export function blurRenormMasks(cv: CV, masks: Mat[], covs: Mat[]): Mat[] {
+ *  bands).
+ *
+ *  The wide cross-fade is for tone, and only where the frames show the same
+ *  thing. Where they disagree (a cloud that drifted, a branch that swayed)
+ *  it would mix one frame's subject with another's background into a
+ *  translucent ghost, so there the masks keep the seam's ownership. */
+export function blurRenormMasks(cv: CV, masks: Mat[], covs: Mat[], lowWarps: Mat[]): Mat[] {
   const rows = masks[0].rows;
   const cols = masks[0].cols;
   const k = Math.max(9, (Math.round(Math.min(rows, cols) / 4) * 2 + 1));
@@ -637,10 +688,54 @@ export function blurRenormMasks(cv: CV, masks: Mat[], covs: Mat[]): Mat[] {
     cv.GaussianBlur(m, b, new cv.Size(k, k), 0);
     return b;
   });
+
+  const gate = disagreementGate(cv, lowWarps, covs);
+  for (let i = 0; i < out.length; i++) {
+    const wide = out[i].data32F;
+    const own = masks[i].data32F;
+    for (let p = 0; p < gate.length; p++) wide[p] += gate[p] * (own[p] - wide[p]);
+  }
+
   const sum = new cv.Mat(rows, cols, cv.CV_32FC1, new cv.Scalar(1e-4));
   confineToCoverage(cv, out, covs, sum);
   sum.delete();
   return out;
+}
+
+/** Per low-res pixel, 0 where the frames covering it agree and 1 where they
+ *  show different things, grown a little past the disagreement and softened
+ *  so the switch between cross-fade and ownership never shows as an edge. */
+function disagreementGate(cv: CV, lowWarps: Mat[], covs: Mat[]): Float32Array {
+  const rows = covs[0].rows;
+  const cols = covs[0].cols;
+  const greys = lowWarps.map((m) => {
+    const g = new cv.Mat();
+    cv.cvtColor(m, g, cv.COLOR_RGB2GRAY);
+    cv.GaussianBlur(g, g, new cv.Size(3, 3), 0);
+    const d = new Uint8Array(g.data); // copy — heap growth detaches live views
+    g.delete();
+    return d;
+  });
+  const covData = covs.map((c) => new Uint8Array(c.data));
+  const gate = new Float32Array(rows * cols);
+  for (let p = 0; p < gate.length; p++) {
+    let lo = 255;
+    let hi = 0;
+    for (let i = 0; i < greys.length; i++) {
+      if (covData[i][p] <= 128) continue;
+      lo = Math.min(lo, greys[i][p]);
+      hi = Math.max(hi, greys[i][p]);
+    }
+    gate[p] = clamp((hi - lo - AGREE_SPREAD) / (DISAGREE_SPREAD - AGREE_SPREAD), 0, 1);
+  }
+  dilateMax(gate, cols, rows, 3);
+  const m = cv.matFromArray(rows, cols, cv.CV_32FC1, gate);
+  cv.GaussianBlur(m, m, new cv.Size(5, 5), 0);
+  const soft = Float32Array.from(m.data32F);
+  m.delete();
+  // The blur pulls a dilated disagreement's core below 1; keep it whole.
+  for (let p = 0; p < soft.length; p++) if (gate[p] >= 1) soft[p] = 1;
+  return soft;
 }
 
 /** Feather weight fallback (seams off): distance transform of the coverage. */
@@ -659,7 +754,7 @@ export async function stitchCylindrical(
   cv: CV,
   sources: CylFrameSource[],
   opts: CylOptions,
-): Promise<{ canvasW: number; canvasH: number }> {
+): Promise<{ canvasW: number; canvasH: number; quarterTurn: boolean }> {
   const n = sources.length;
   if (n < 2) throw new Error("Panorama stitching needs at least 2 photos.");
   const progress = opts.onProgress ?? (() => {});
@@ -705,10 +800,11 @@ export async function stitchCylindrical(
   freeAll(...grays);
 
   // Focal init (small px): EXIF median, else Szeliski autocalib from the pair
-  // homographies, else a ~58° horizontal FOV guess.
+  // homographies, else a ~58° horizontal FOV guess. A 35 mm equivalent is
+  // against the frame's long side (36 mm), whichever way it was held.
   let fSmall = 0;
   const exifF = sources
-    .map((s, i) => (s.focal35 && s.focal35 > 0 ? (s.focal35 / 36) * smalls[i].cols : 0))
+    .map((s, i) => (s.focal35 && s.focal35 > 0 ? (s.focal35 / 36) * Math.max(smalls[i].cols, smalls[i].rows) : 0))
     .filter((v) => v > 0);
   if (exifF.length) {
     exifF.sort((a, b) => a - b);
@@ -778,11 +874,13 @@ export async function stitchCylindrical(
 
   // EXIF is a tighter anchor than a homography autocalibration; the k2 prior
   // stops the r⁴ term from standing in for the focal on ground-only matches,
-  // while barrel k1 stays essentially free.
+  // while barrel k1 stays essentially free. Every pixel out to the corners is
+  // warped, so the lens must map that far one-to-one.
   const ba = bundleAdjust(baPairs, rInit, fSmall, {
     focal: exifF.length ? 0.05 : 0.15,
     k1: 1,
     k2: 0.05,
+    frameRadius: Math.max(...smalls.map((s) => Math.hypot(s.cols / 2, s.rows / 2))),
   });
   opts.onDebug?.("geometry", {
     inliers: adjacent.map((mp) => mp.inliers),
@@ -800,6 +898,8 @@ export async function stitchCylindrical(
   let Rs = ba.R;
   if (ba.rmse > 25) progress(0.3, "Alignment is approximate — expect soft overlaps");
   if (opts.straighten) Rs = waveCorrect(Rs);
+  const turned = sweepAcross(Rs);
+  Rs = turned.Rs;
   const mid = n >> 1;
   Rs = centerYaw(Rs, mid);
   const RTs = Rs.map(m3T);
@@ -832,8 +932,9 @@ export async function stitchCylindrical(
       minU: Infinity, maxU: -Infinity, minV: Infinity, maxV: -Infinity,
       topV: -Infinity, bottomV: Infinity,
     };
-    const sample = (x: number, y: number, edge: "top" | "bottom" | "side"): void => {
-      // Border pixels are DISTORTED observations — undo the lens first.
+    // Canvas v of a border pixel. Border pixels are DISTORTED observations:
+    // undo the lens first.
+    const sample = (x: number, y: number): number => {
       const und = undistortNorm((x - w / 2) / focalWork, (y - h / 2) / focalWork, k1, k2);
       const ray: Vec3 = [und.x, und.y, 1];
       const d = m3V(Rs[i], ray);
@@ -844,17 +945,24 @@ export async function stitchCylindrical(
       span.maxU = Math.max(span.maxU, u);
       span.minV = Math.min(span.minV, v);
       span.maxV = Math.max(span.maxV, v);
-      if (edge === "top") span.topV = Math.max(span.topV, v);
-      if (edge === "bottom") span.bottomV = Math.min(span.bottomV, v);
+      return v;
     };
+    const edges: number[][] = [[], [], [], []]; // pixel top, bottom, left, right
     for (let k = 0; k <= EDGE_SAMPLES; k++) {
       const x = (k / EDGE_SAMPLES) * w;
-      sample(x, 0, "top");
-      sample(x, h, "bottom");
       const y = (k / EDGE_SAMPLES) * h;
-      sample(0, y, "side");
-      sample(w, y, "side");
+      edges[0].push(sample(x, 0));
+      edges[1].push(sample(x, h));
+      edges[2].push(sample(0, y));
+      edges[3].push(sample(w, y));
     }
+    // The edges that lie highest and lowest on the canvas: the pixel top and
+    // bottom for a frame held level, its sides for one stitched a quarter
+    // turn (sweepAcross).
+    const mean = (a: number[]): number => a.reduce((s, v) => s + v, 0) / a.length;
+    const byHeight = [...edges].sort((a, b) => mean(a) - mean(b));
+    span.topV = Math.max(...byHeight[0]);
+    span.bottomV = Math.min(...byHeight[3]);
     return span;
   });
 
@@ -915,9 +1023,15 @@ export async function stitchCylindrical(
   const lowPixels = lowWarps.map((m) => new Uint8Array(m.data)); // copies — heap growth detaches views
   const lowCoverage = lowCovs.map((c) => new Uint8Array(c.data));
   const samples = collectSamples(lowPixels, lowCoverage, lowRadius);
-  const model = fitPhotometry(samples, n, mid, expGamma);
+  const refExposure = sources[mid].exposure;
+  const exifGain = sources.map((s) =>
+    refExposure && s.exposure ? Math.pow(refExposure / s.exposure, 1 / EXPOSURE_GAMMA) : null,
+  );
+  const model = fitPhotometry(samples, n, mid, expGamma, exifGain);
   const gains = fitChannelGains(samples, model, n, mid);
-  const corrections = frameCorrections(model, gains);
+  // One shared exposure for the row that lifts no frame past white.
+  const output = holdHighlights(model);
+  const corrections = frameCorrections(output, gains);
   const correctedLow: Uint8Array[] = [];
   for (let i = 0; i < n; i++) {
     const corrected = correctPixels(lowPixels[i], lowRadius[i], corrections[i]);
@@ -930,7 +1044,7 @@ export async function stitchCylindrical(
   opts.onDebug?.("photometry", {
     samples: samples.length,
     exposureInit: expGamma,
-    curves: model.curves,
+    curves: output.curves,
     vignette: model.vignette,
     gains,
     mismatchBefore: overlapMismatch(lowPixels, lowCoverage, lw, lh),
@@ -952,7 +1066,7 @@ export async function stitchCylindrical(
   // the weights that cannot produce its artifact.
   const feathers: Mat[] = lowCovs.map((c) => coverageWeight(cv, c));
   const seamW: Mat[] | null = opts.seams ? seamMasks(cv, lowWarps, lowCovs) : null;
-  const seamCoarse: Mat[] | null = seamW ? blurRenormMasks(cv, seamW, lowCovs) : null;
+  const seamCoarse: Mat[] | null = seamW ? blurRenormMasks(cv, seamW, lowCovs, lowWarps) : null;
   freeAll(...lowWarps);
 
   // Trim sweep-end columns whose cropped rows aren't fully covered by any
@@ -1149,7 +1263,7 @@ export async function stitchCylindrical(
 
   freeAll(...lowCovs, ...feathers, ...(seamW ?? []), ...(seamCoarse ?? []));
   progress(0.92, "Assembling…");
-  return { canvasW, canvasH };
+  return { canvasW, canvasH, quarterTurn: turned.quarterTurn };
 }
 
 /** Three copies of a single-channel Mat merged to a 3-channel one. */
@@ -1220,6 +1334,7 @@ function rotCylMaps(
     sinTh[c] = Math.sin(th);
     cosTh[c] = Math.cos(th);
   }
+  const foldR2 = lensFoldRadius(k1, k2) ** 2;
   let yMin = Infinity;
   let yMax = -Infinity;
   // Written through fresh views per row: the radius array is a JS allocation
@@ -1235,7 +1350,9 @@ function rotCylMaps(
       const py = RT[3] * dx + RT[4] * vv + RT[5] * dz;
       const pz = RT[6] * dx + RT[7] * vv + RT[8] * dz;
       const idx = r * outW + c;
-      if (pz < 0.05) {
+      // Past the fold the model turns back and would land on pixels that
+      // recorded other rays: those rays have no capture in this frame.
+      if (pz < 0.05 || (px * px + py * py) / (pz * pz) >= foldR2) {
         mx[idx] = -1e4;
         my[idx] = -1e4;
         continue;

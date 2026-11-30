@@ -160,7 +160,7 @@ self.onmessage = async (e: MessageEvent) => {
     const cv = await ensureCV(m.vendorUrl);
     const result = await runStack(cv, m.inputs, m.opts, progress, makeIO(cv));
     if ("kind" in result) {
-      postMessage({ type: "done-strips", width: result.width, height: result.height });
+      postMessage({ type: "done-strips", width: result.width, height: result.height, quarterTurn: result.quarterTurn });
     } else {
       postMessage({
         type: "done",
