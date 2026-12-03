@@ -34,7 +34,7 @@ Each mode is built from proven image-processing methods rather than a naive aver
   (from EXIF, else from brightness), so a camera's 0 / − / + file order merges
   exactly like − / 0 / +.
 - **Deghosting (HDR).** Anything that moved between exposures would ghost through
-  the fusion. With Deghost on (Low / Medium / High), each frame is compared
+  the fusion. With Deghost on (Low / Med / High), each frame is compared
   against the reference at matched brightness — a per-value **histogram LUT**,
   so the match holds across the whole tonal range even though renders carry a
   tone curve — and moving content is replaced with the reference's, so people
@@ -131,14 +131,14 @@ Tips:
 | Focus | Auto-align | Dense ECC registration of each slice to its neighbour (shift, rotation, focus-breathing scale) plus brightness matching. |
 | Focus | Method | *Detail* (pyramid max-contrast) or *Smooth* (weighted average). |
 | HDR | Auto-align | Registers handheld brackets across exposures. |
-| HDR | Deghost | Off / Low / Medium / High — replaces subject motion with reference content so it can't ghost. |
+| HDR | Deghost | Off / Low / Med / High — replaces subject motion with reference content so it can't ghost. |
 | HDR | Method | *Exposure fusion* (Mertens) or *Radiance* (Debevec + tonemap). |
 | HDR | Tone mapping | Photographic / Drago / Mantiuk, for Radiance mode. |
 | Panorama | Projection | *Auto* (cylindrical for 3+ frames), *Cylindrical*, or *Planar*. |
 | Panorama | Straighten horizon | Removes the vertical drift of a handheld sweep. |
 | Panorama | Deghost | Default on. Free-form graph-cut seams give fine detail a single source (one copy of anything that moved) while coarse tone blends wide — deghosted without banding, both projections. |
 | Panorama | Blend (planar) | *Multi-band* (seamless) or *Feather* (fast). |
-| All | Feature matching | Normal / High / Very high — raise for low-texture scenes. |
+| Panorama | Feature matching | Normal / High / Very high — raise for low-texture scenes. HDR alignment uses a fixed feature count. |
 | All | Output format | 16-bit TIFF, PNG, or JPEG. Very large panoramas save as TIFF. |
 | All | Working resolution | The size merges run at. Focus/HDR are bounded per frame; panoramas blend in strips and can grow far larger. |
 
@@ -171,8 +171,8 @@ Needs Safelight 3.2.9 (`api.library.shutterSeconds`, which reads each frame's sh
   frame: exposure, response and lens falloff are equalized automatically, but a
   polarizer's brightness gradient changes with the pan direction and no
   photometric model can undo it.
-- Radiance HDR needs valid EXIF shutter speeds; without them it falls back to
-  exposure fusion automatically.
+- Radiance HDR needs valid EXIF shutter speeds that differ across the frames;
+  without them it falls back to exposure fusion automatically.
 - Frames that can't be auto-aligned are used as shot (you'll see a note), rather than
   failing the whole run.
 

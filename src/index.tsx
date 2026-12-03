@@ -37,6 +37,12 @@ type CSS = { [k: string]: string | number };
 
 /** True while a full merge runs; one at a time. */
 let runBusy = false;
+const runBusyListeners = new Set<() => void>();
+
+function setRunBusy(busy: boolean): void {
+  runBusy = busy;
+  for (const listener of [...runBusyListeners]) listener();
+}
 let mergeDialog: MergeDialogHandle | null = null;
 
 // ── Worker client ────────────────────────────────────────────────────────────
@@ -268,7 +274,7 @@ async function run(mode: StackMode, photos?: CatalogPhoto[]): Promise<void> {
   const opts = { ...readOptions(), mode };
   const progress = (frac: number, msg: string) => noteProgress(`${MODE_LABEL[mode]} — ${msg}`, frac);
 
-  runBusy = true;
+  setRunBusy(true);
   progress(0, "Preparing…");
   try {
     progress(0.005, "Rendering source photos…");
@@ -309,7 +315,7 @@ async function run(mode: StackMode, photos?: CatalogPhoto[]): Promise<void> {
     noteResult(`${MODE_LABEL[mode]} failed: ${msg}`, "error");
     recycleWorker(); // a failed run may leave the wasm heap wedged
   } finally {
-    runBusy = false;
+    setRunBusy(false);
   }
 }
 
@@ -353,22 +359,26 @@ function SelectionStrip({ photos }: { photos: CatalogPhoto[] }): ReactElement {
 
 const DEGHOST_TIP = "Where subjects moved between frames, use the reference exposure instead — stops ghosting in handheld brackets";
 
+const FEATURE_DENSITY_OPTIONS = [
+  { value: "normal", label: "Normal (fast)" },
+  { value: "high", label: "High (low-texture scenes)" },
+  { value: "veryhigh", label: "Very high (difficult scenes, slow)" },
+];
+
 /** Per-mode option fields, rendered inside the merge dialogue. `set` persists
  *  the option and re-previews. Explanations ride as hover tooltips — visible
  *  hint text made the dialogue a wall of words. */
 function modeOptionFields(set: (k: string, v: unknown) => void, selCount: number): ReactNode[] {
   const { SegmentedControl, Select, Toggle, Field } = api.ui;
-  const field = (key: string, label: string, control: ReactNode): ReactElement =>
-    h(Field, { key, label }, control);
-  // Toggle takes no tooltip of its own, so its explanation rides on a wrapper.
-  const toggleField = (key: string, label: string, tip: string, control: ReactNode): ReactElement =>
-    h("div", { key, title: tip }, h(Field, { label }, control));
+  const field = (key: string, label: string, control: ReactNode, title?: string): ReactElement =>
+    h(Field, { key, label, title }, control);
   const opts = readOptions();
   const mode = opts.mode;
   if (mode === "focus")
     return [
-      toggleField("fa", "Auto-align frames", "Register each slice to its neighbour (shift, rotation, focus-breathing scale) and match its brightness to the reference frame.",
-        h(Toggle, { checked: opts.focusAlign, onChange: (v: boolean) => set("focusAlign", v) })),
+      field("fa", "Auto-align frames",
+        h(Toggle, { checked: opts.focusAlign, onChange: (v: boolean) => set("focusAlign", v) }),
+        "Register each slice to its neighbour (shift, rotation, focus-breathing scale) and match its brightness to the reference frame."),
       field("fm", "Method",
         h(SegmentedControl, {
           value: opts.focusMethod, size: "sm",
@@ -381,8 +391,9 @@ function modeOptionFields(set: (k: string, v: unknown) => void, selCount: number
     ];
   if (mode === "hdr")
     return [
-      toggleField("ha", "Auto-align frames", "Align handheld brackets across exposures.",
-        h(Toggle, { checked: opts.hdrAlign, onChange: (v: boolean) => set("hdrAlign", v) })),
+      field("ha", "Auto-align frames",
+        h(Toggle, { checked: opts.hdrAlign, onChange: (v: boolean) => set("hdrAlign", v) }),
+        "Align handheld brackets across exposures."),
       field("hd", "Deghost",
         h(SegmentedControl, {
           value: opts.hdrDeghost, size: "sm",
@@ -400,7 +411,7 @@ function modeOptionFields(set: (k: string, v: unknown) => void, selCount: number
           onChange: (v: string) => set("hdrMethod", v),
           options: [
             { value: "fusion", label: "Exposure fusion", title: "Mertens fusion — ready to use, no tone mapping (recommended)" },
-            { value: "radiance", label: "Radiance", title: "Debevec radiance map + tone mapping — needs EXIF shutter speeds" },
+            { value: "radiance", label: "Radiance", title: "Debevec radiance map + tone mapping — needs a bracket of EXIF shutter speeds; equal speeds fuse instead" },
           ],
         })),
       opts.hdrMethod === "radiance"
@@ -431,10 +442,12 @@ function modeOptionFields(set: (k: string, v: unknown) => void, selCount: number
           { value: "planar", label: "Planar" },
         ],
       })),
-    toggleField("ps", "Straighten horizon", "Level the camera track (wave correction).",
-      h(Toggle, { checked: opts.panoStraighten, onChange: (v: boolean) => set("panoStraighten", v) })),
-    toggleField("psm", "Deghost", "Give every pixel to a single frame, cut where neighbours agree best — removes the ghosting a cross-fade leaves in overlaps (parallax, moving subjects), but can reveal small brightness differences along the cuts.",
-      h(Toggle, { checked: opts.panoSeams, onChange: (v: boolean) => set("panoSeams", v) })),
+    field("ps", "Straighten horizon",
+      h(Toggle, { checked: opts.panoStraighten, onChange: (v: boolean) => set("panoStraighten", v) }),
+      "Level the camera track (wave correction)."),
+    field("psm", "Deghost",
+      h(Toggle, { checked: opts.panoSeams, onChange: (v: boolean) => set("panoSeams", v) }),
+      "Give every pixel to a single frame, cut where neighbours agree best — removes the ghosting a cross-fade leaves in overlaps (parallax, moving subjects), but can reveal small brightness differences along the cuts."),
     planarActive
       ? field("pb", "Blend",
           h(SegmentedControl, {
@@ -451,11 +464,7 @@ function modeOptionFields(set: (k: string, v: unknown) => void, selCount: number
         title: "How many alignment features to detect. Raise it for low-texture scenes that fail to match.",
         value: opts.featureDensity,
         onChange: (v: string) => set("featureDensity", v),
-        options: [
-          { value: "normal", label: "Normal (fast)" },
-          { value: "high", label: "High — low-texture scenes" },
-          { value: "veryhigh", label: "Very high — difficult scenes, slow" },
-        ],
+        options: FEATURE_DENSITY_OPTIONS,
       })),
   ];
 }
@@ -485,6 +494,10 @@ export function activate(_api: SafelightAPI): void {
       enqueueMerge(() => runInWorker(inputs, opts, onProgress)),
     commitMerge: (mode, photos) => void run(mode, photos),
     isRunBusy: () => runBusy,
+    onRunBusyChange: (listener) => {
+      runBusyListeners.add(listener);
+      return () => void runBusyListeners.delete(listener);
+    },
     SelectionStrip,
     renderModeOptions: modeOptionFields,
   });
@@ -496,7 +509,7 @@ export function activate(_api: SafelightAPI): void {
   });
   api.registerGridMenuItem({
     id: `${ID}.merge`,
-    label: (ids) => `Merge ${ids.length} photos…`,
+    label: (ids) => `Merge ${ids.length} ${ids.length === 1 ? "photo" : "photos"}…`,
     enabled: (ids) => ids.length >= 2,
     onClick: (ids) => mergeDialog?.openMergeDialog(ids),
   });
@@ -599,15 +612,11 @@ export function activate(_api: SafelightAPI): void {
       },
       {
         key: "featureDensity",
-        label: "Feature matching",
+        label: "Panorama: feature matching",
         type: "select",
         default: DEFAULT_OPTIONS.featureDensity,
         hint: "How many alignment features to detect. Raise it for low-texture scenes that fail to match.",
-        options: [
-          { value: "normal", label: "Normal (fast)" },
-          { value: "high", label: "High" },
-          { value: "veryhigh", label: "Very high (slow)" },
-        ],
+        options: FEATURE_DENSITY_OPTIONS,
       },
     ],
   });
@@ -617,6 +626,7 @@ export function deactivate(): void {
   runNotice = null;
   mergeDialog?.disposeMergeDialog();
   mergeDialog = null;
+  runBusyListeners.clear();
   worker?.terminate();
   worker = null;
   // The host sweeps the window, grid menu items, keybinding, settings and notices

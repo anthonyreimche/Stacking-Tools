@@ -109,6 +109,11 @@ var MODE_LABEL = {
   hdr: "HDR merge",
   pano: "Panorama"
 };
+var MODE_NOUN = {
+  focus: "focus stack",
+  hdr: "HDR merge",
+  pano: "panorama"
+};
 function stripExt(name) {
   const i = name.lastIndexOf(".");
   return i > 0 ? name.slice(0, i) : name;
@@ -216,6 +221,13 @@ async function addStackedPhoto(api2, sources, result, mode) {
   return { ok: true, filename, id: record.id };
 }
 
+// src/util.ts
+function isExposureBracket(seconds) {
+  const secs = seconds.filter((s) => s != null && isFinite(s) && s > 0);
+  if (secs.length < 2) return false;
+  return Math.max(...secs) / Math.min(...secs) >= 1.5;
+}
+
 // src/plan.ts
 var DEFAULT_OPTIONS = {
   mode: "focus",
@@ -252,7 +264,7 @@ var PROCESSING_PRESETS = [
 ];
 var MIN_FRAMES = 2;
 function validateSelection(mode, count) {
-  if (count < MIN_FRAMES) return `Select at least ${MIN_FRAMES} photos to ${MODE_LABEL[mode].toLowerCase()}.`;
+  if (count < MIN_FRAMES) return `Select at least ${MIN_FRAMES} photos for the ${MODE_NOUN[mode]}.`;
   return null;
 }
 var NAMED_SKIPS = 3;
@@ -309,10 +321,7 @@ function renderSources(exportApi, photos, longEdge, onProgress) {
 var PREVIEW_SOURCE_EDGE = 1600;
 var PREVIEW_WORK_EDGE = 1100;
 function suggestMode(shutterSeconds) {
-  const secs = shutterSeconds.filter((s) => s != null && s > 0);
-  if (secs.length < 2) return null;
-  const spread = Math.max(...secs) / Math.min(...secs);
-  return spread >= 1.5 ? "hdr" : null;
+  return isExposureBracket(shutterSeconds) ? "hdr" : null;
 }
 function longEdgeForPreset(value) {
   return PROCESSING_PRESETS.find((p) => p.value === value)?.longEdge ?? 0;
@@ -346,13 +355,14 @@ var S = {
   root: { display: "flex", flex: 1, minHeight: 0, minWidth: 0 },
   previewPane: { flex: 1, minWidth: 0, display: "flex", alignItems: "center", justifyContent: "center", position: "relative", background: "var(--color-surface-0)" },
   previewImg: { maxWidth: "100%", maxHeight: "100%", objectFit: "contain", display: "block" },
-  previewOverlay: { position: "absolute", inset: 0, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: "10px", background: "rgba(0,0,0,0.45)", padding: "24px", textAlign: "center" },
-  overlayMsg: { fontSize: "11px", color: "#eee", maxWidth: "360px", lineHeight: 1.5 },
+  previewOverlay: { position: "absolute", inset: 0, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: "10px", background: "color-mix(in srgb, var(--color-surface-0) 70%, transparent)", padding: "24px", textAlign: "center" },
+  overlayMsg: { maxWidth: "360px", lineHeight: 1.5 },
   overlayBar: { width: "240px" },
-  sidebar: { width: "280px", flexShrink: 0, display: "flex", flexDirection: "column", borderLeft: "1px solid var(--color-border)", fontSize: "11px", color: "var(--color-text-primary)" },
-  sideScroll: { flex: 1, minHeight: 0, overflowY: "auto", padding: "12px", display: "flex", flexDirection: "column", gap: "10px" },
-  footer: { display: "flex", gap: "8px", padding: "12px", borderTop: "1px solid var(--color-border)" },
-  error: { lineHeight: 1.45, color: "var(--color-label-red)" }
+  sidebar: { width: "280px", flexShrink: 0, display: "flex", flexDirection: "column", borderLeft: "1px solid var(--color-border)" },
+  // Not a flex column itself: its flex items would shrink to fit the window, and
+  // the mode switch (overflow hidden) would give up its height first.
+  sideScroll: { flex: 1, minHeight: 0, overflowY: "auto", padding: "12px" },
+  footer: { display: "flex", gap: "8px", padding: "12px", borderTop: "1px solid var(--color-border)" }
 };
 var MERGE_WINDOW_ID = "com.safelight.stacking-tools.merge";
 function createMergeDialog(ctx) {
@@ -457,7 +467,7 @@ function createMergeDialog(ctx) {
     schedulePreview(true);
   }
   function PreviewOverlay() {
-    const { ProgressBar } = api2.ui;
+    const { ProgressBar, Text } = api2.ui;
     const busy = store((s) => s.previewBusy);
     const msg = store((s) => s.previewMsg);
     const frac = store((s) => s.previewFrac);
@@ -467,13 +477,13 @@ function createMergeDialog(ctx) {
         "div",
         { style: S.previewOverlay },
         h("div", { style: S.overlayBar }, h(ProgressBar, { value: frac })),
-        h("div", { style: S.overlayMsg }, msg || "Computing preview\u2026")
+        h("div", { style: S.overlayMsg }, h(Text, { role: "status" }, msg || "Computing preview\u2026"))
       );
     if (error)
       return h(
         "div",
         { style: S.previewOverlay },
-        h("div", { style: { ...S.overlayMsg, color: "var(--color-label-red)" } }, error)
+        h("div", { style: S.overlayMsg }, h(Text, { tone: "danger", role: "alert", selectable: true }, error))
       );
     return null;
   }
@@ -482,7 +492,7 @@ function createMergeDialog(ctx) {
     return url ? h("img", { src: url, style: S.previewImg, alt: "Merge preview", draggable: false }) : null;
   }
   function MergeWindowContent() {
-    const { Button, SegmentedControl, Select, Field, Section } = api2.ui;
+    const { Button, SegmentedControl, Select, Field, Section, Callout, Stack } = api2.ui;
     const { useState, useEffect } = React2;
     const photos = store((s) => s.photos);
     const sourceNote = store((s) => s.sourceNote);
@@ -490,13 +500,14 @@ function createMergeDialog(ctx) {
     const runBusy2 = ctx.isRunBusy();
     const [, setTick] = useState(0);
     useEffect(() => api2.settings.onChange(() => setTick((t) => t + 1)), []);
+    useEffect(() => ctx.onRunBusyChange(() => setTick((t) => t + 1)), []);
     useEffect(() => () => {
       if (!api2.windows.isOpen(MERGE_WINDOW_ID)) cleanup();
     }, []);
     const opts = ctx.readOptions();
     const mode = opts.mode;
     const count = photos.length;
-    const run2 = `Run the full-resolution ${MODE_LABEL[mode].toLowerCase()}`;
+    const run2 = `Run the full-resolution ${MODE_NOUN[mode]}`;
     const merge = () => {
       close();
       ctx.commitMerge(mode, photos);
@@ -511,47 +522,51 @@ function createMergeDialog(ctx) {
         h(
           "div",
           { style: S.sideScroll },
-          h(Section, { title: `${count} photos` }, h(ctx.SelectionStrip, { photos })),
-          sourceNote ? h("div", { style: S.error }, sourceNote) : null,
-          h(SegmentedControl, {
-            value: mode,
-            onChange: (v) => setAndPreview("mode", v),
-            options: [
-              { value: "focus", label: "Focus" },
-              { value: "hdr", label: "HDR" },
-              { value: "pano", label: "Panorama" }
-            ]
-          }),
-          h(Section, { title: "Options" }, ...ctx.renderModeOptions(setAndPreview, count)),
           h(
-            Section,
-            { title: "Output" },
+            Stack,
+            { gap: 10 },
+            h(Section, { title: `${count} photos` }, h(ctx.SelectionStrip, { photos })),
+            sourceNote ? h(Callout, { tone: "warning" }, sourceNote) : null,
+            h(SegmentedControl, {
+              value: mode,
+              onChange: (v) => setAndPreview("mode", v),
+              options: [
+                { value: "focus", label: "Focus" },
+                { value: "hdr", label: "HDR" },
+                { value: "pano", label: "Panorama" }
+              ]
+            }),
+            h(Section, { title: "Options" }, ...ctx.renderModeOptions(setAndPreview, count)),
             h(
-              Field,
-              { label: "Format" },
-              h(Select, {
-                value: opts.output,
-                onChange: (v) => ctx.setOption("output", v),
-                // output format doesn't change the preview
-                options: [
-                  { value: "tiff16", label: "16-bit TIFF (best quality)" },
-                  { value: "png", label: "PNG (8-bit lossless)" },
-                  { value: "jpeg", label: "JPEG (smallest)" }
-                ]
-              })
+              Section,
+              { title: "Output" },
+              h(
+                Field,
+                { label: "Format" },
+                h(Select, {
+                  value: opts.output,
+                  onChange: (v) => ctx.setOption("output", v),
+                  // output format doesn't change the preview
+                  options: [
+                    { value: "tiff16", label: "16-bit TIFF (best quality)" },
+                    { value: "png", label: "PNG (8-bit lossless)" },
+                    { value: "jpeg", label: "JPEG (smallest)" }
+                  ]
+                })
+              ),
+              h(
+                Field,
+                { label: "Working resolution" },
+                h(Select, {
+                  title: "The size the full merge runs at \u2014 the preview always runs small and fast.",
+                  value: PROCESSING_PRESETS.find((p) => p.longEdge === opts.processingLongEdge)?.value ?? "4000",
+                  onChange: (v) => ctx.setOption("processing", v),
+                  options: PROCESSING_PRESETS.map((p) => ({ value: p.value, label: p.label }))
+                })
+              )
             ),
-            h(
-              Field,
-              { label: "Working resolution" },
-              h(Select, {
-                title: "The size the full merge runs at \u2014 the preview always runs small and fast.",
-                value: PROCESSING_PRESETS.find((p) => p.longEdge === opts.processingLongEdge)?.value ?? "4000",
-                onChange: (v) => ctx.setOption("processing", v),
-                options: PROCESSING_PRESETS.map((p) => ({ value: p.value, label: p.label }))
-              })
-            )
-          ),
-          runBusy2 ? h("div", { style: S.error }, "Another merge is still running \u2014 Merge is available when it finishes.") : null
+            runBusy2 ? h(Callout, { tone: "info", role: "status" }, "Another merge is still running \u2014 Merge is available when it finishes.") : null
+          )
         ),
         h(
           "div",
@@ -580,6 +595,11 @@ var ID = "com.safelight.stacking-tools";
 var api;
 var cat = () => api.stores.useCatalogStore;
 var runBusy = false;
+var runBusyListeners = /* @__PURE__ */ new Set();
+function setRunBusy(busy) {
+  runBusy = busy;
+  for (const listener of [...runBusyListeners]) listener();
+}
 var mergeDialog = null;
 var worker = null;
 function getWorker() {
@@ -737,7 +757,7 @@ async function run(mode, photos) {
   }
   const opts = { ...readOptions(), mode };
   const progress = (frac, msg) => noteProgress(`${MODE_LABEL[mode]} \u2014 ${msg}`, frac);
-  runBusy = true;
+  setRunBusy(true);
   progress(0, "Preparing\u2026");
   try {
     progress(5e-3, "Rendering source photos\u2026");
@@ -769,7 +789,7 @@ async function run(mode, photos) {
     noteResult(`${MODE_LABEL[mode]} failed: ${msg}`, "error");
     recycleWorker();
   } finally {
-    runBusy = false;
+    setRunBusy(false);
   }
 }
 var S2 = {
@@ -799,19 +819,23 @@ function SelectionStrip({ photos }) {
   );
 }
 var DEGHOST_TIP = "Where subjects moved between frames, use the reference exposure instead \u2014 stops ghosting in handheld brackets";
+var FEATURE_DENSITY_OPTIONS = [
+  { value: "normal", label: "Normal (fast)" },
+  { value: "high", label: "High (low-texture scenes)" },
+  { value: "veryhigh", label: "Very high (difficult scenes, slow)" }
+];
 function modeOptionFields(set, selCount) {
   const { SegmentedControl, Select, Toggle, Field } = api.ui;
-  const field = (key, label, control) => h(Field, { key, label }, control);
-  const toggleField = (key, label, tip, control) => h("div", { key, title: tip }, h(Field, { label }, control));
+  const field = (key, label, control, title) => h(Field, { key, label, title }, control);
   const opts = readOptions();
   const mode = opts.mode;
   if (mode === "focus")
     return [
-      toggleField(
+      field(
         "fa",
         "Auto-align frames",
-        "Register each slice to its neighbour (shift, rotation, focus-breathing scale) and match its brightness to the reference frame.",
-        h(Toggle, { checked: opts.focusAlign, onChange: (v) => set("focusAlign", v) })
+        h(Toggle, { checked: opts.focusAlign, onChange: (v) => set("focusAlign", v) }),
+        "Register each slice to its neighbour (shift, rotation, focus-breathing scale) and match its brightness to the reference frame."
       ),
       field(
         "fm",
@@ -829,11 +853,11 @@ function modeOptionFields(set, selCount) {
     ];
   if (mode === "hdr")
     return [
-      toggleField(
+      field(
         "ha",
         "Auto-align frames",
-        "Align handheld brackets across exposures.",
-        h(Toggle, { checked: opts.hdrAlign, onChange: (v) => set("hdrAlign", v) })
+        h(Toggle, { checked: opts.hdrAlign, onChange: (v) => set("hdrAlign", v) }),
+        "Align handheld brackets across exposures."
       ),
       field(
         "hd",
@@ -859,7 +883,7 @@ function modeOptionFields(set, selCount) {
           onChange: (v) => set("hdrMethod", v),
           options: [
             { value: "fusion", label: "Exposure fusion", title: "Mertens fusion \u2014 ready to use, no tone mapping (recommended)" },
-            { value: "radiance", label: "Radiance", title: "Debevec radiance map + tone mapping \u2014 needs EXIF shutter speeds" }
+            { value: "radiance", label: "Radiance", title: "Debevec radiance map + tone mapping \u2014 needs a bracket of EXIF shutter speeds; equal speeds fuse instead" }
           ]
         })
       ),
@@ -893,17 +917,17 @@ function modeOptionFields(set, selCount) {
         ]
       })
     ),
-    toggleField(
+    field(
       "ps",
       "Straighten horizon",
-      "Level the camera track (wave correction).",
-      h(Toggle, { checked: opts.panoStraighten, onChange: (v) => set("panoStraighten", v) })
+      h(Toggle, { checked: opts.panoStraighten, onChange: (v) => set("panoStraighten", v) }),
+      "Level the camera track (wave correction)."
     ),
-    toggleField(
+    field(
       "psm",
       "Deghost",
-      "Give every pixel to a single frame, cut where neighbours agree best \u2014 removes the ghosting a cross-fade leaves in overlaps (parallax, moving subjects), but can reveal small brightness differences along the cuts.",
-      h(Toggle, { checked: opts.panoSeams, onChange: (v) => set("panoSeams", v) })
+      h(Toggle, { checked: opts.panoSeams, onChange: (v) => set("panoSeams", v) }),
+      "Give every pixel to a single frame, cut where neighbours agree best \u2014 removes the ghosting a cross-fade leaves in overlaps (parallax, moving subjects), but can reveal small brightness differences along the cuts."
     ),
     planarActive ? field(
       "pb",
@@ -925,11 +949,7 @@ function modeOptionFields(set, selCount) {
         title: "How many alignment features to detect. Raise it for low-texture scenes that fail to match.",
         value: opts.featureDensity,
         onChange: (v) => set("featureDensity", v),
-        options: [
-          { value: "normal", label: "Normal (fast)" },
-          { value: "high", label: "High \u2014 low-texture scenes" },
-          { value: "veryhigh", label: "Very high \u2014 difficult scenes, slow" }
-        ]
+        options: FEATURE_DENSITY_OPTIONS
       })
     )
   ];
@@ -953,6 +973,10 @@ function activate(_api) {
     runMerge: (inputs, opts, onProgress) => enqueueMerge(() => runInWorker(inputs, opts, onProgress)),
     commitMerge: (mode, photos) => void run(mode, photos),
     isRunBusy: () => runBusy,
+    onRunBusyChange: (listener) => {
+      runBusyListeners.add(listener);
+      return () => void runBusyListeners.delete(listener);
+    },
     SelectionStrip,
     renderModeOptions: modeOptionFields
   });
@@ -964,7 +988,7 @@ function activate(_api) {
   });
   api.registerGridMenuItem({
     id: `${ID}.merge`,
-    label: (ids) => `Merge ${ids.length} photos\u2026`,
+    label: (ids) => `Merge ${ids.length} ${ids.length === 1 ? "photo" : "photos"}\u2026`,
     enabled: (ids) => ids.length >= 2,
     onClick: (ids) => mergeDialog?.openMergeDialog(ids)
   });
@@ -1065,15 +1089,11 @@ function activate(_api) {
       },
       {
         key: "featureDensity",
-        label: "Feature matching",
+        label: "Panorama: feature matching",
         type: "select",
         default: DEFAULT_OPTIONS.featureDensity,
         hint: "How many alignment features to detect. Raise it for low-texture scenes that fail to match.",
-        options: [
-          { value: "normal", label: "Normal (fast)" },
-          { value: "high", label: "High" },
-          { value: "veryhigh", label: "Very high (slow)" }
-        ]
+        options: FEATURE_DENSITY_OPTIONS
       }
     ]
   });
@@ -1082,6 +1102,7 @@ function deactivate() {
   runNotice = null;
   mergeDialog?.disposeMergeDialog();
   mergeDialog = null;
+  runBusyListeners.clear();
   worker?.terminate();
   worker = null;
 }

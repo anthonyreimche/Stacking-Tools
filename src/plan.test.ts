@@ -22,6 +22,12 @@ test("validateSelection needs 2+ photos", () => {
   assert.equal(validateSelection("focus", 12), null);
 });
 
+test("validateSelection names each mode as it reads mid-sentence", () => {
+  assert.equal(validateSelection("focus", 1), "Select at least 2 photos for the focus stack.");
+  assert.equal(validateSelection("hdr", 1), "Select at least 2 photos for the HDR merge.");
+  assert.equal(validateSelection("pano", 1), "Select at least 2 photos for the panorama.");
+});
+
 const sel = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `p${i}`, filename: `IMG_${i + 1}.jpg` }));
 const render = (id: string, ok = true) => ({ photo: { id }, blob: ok ? new Blob(["x"]) : null });
 
@@ -131,6 +137,7 @@ test("preflightMemory passes reasonable runs and rejects doomed ones", async () 
   const hdr5at4000 = preflightMemory("hdr", Array(5).fill(frame33mp), 4000);
   assert.equal(hdr5at4000.ok, false);
   assert.match(hdr5at4000.reason ?? "", /3000 px/);
+  assert.match(hdr5at4000.reason ?? "", /^This HDR merge needs ~\d+ MB/);
   assert.equal(preflightMemory("hdr", Array(5).fill(frame33mp), 3000).ok, true);
 
   // Planar panorama (2 frames = auto→planar): whole-canvas blend of 16-bit

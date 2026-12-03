@@ -4,7 +4,8 @@
 import type { OutputFormat } from "./io.ts";
 import type { CatalogPhoto, ExifData, ExportProgress, RenderedPhoto } from "./safelight.ts";
 import type { StackInput } from "./pipeline.ts";
-import { type StackMode, MODE_LABEL } from "./naming.ts";
+import { type StackMode, MODE_NOUN } from "./naming.ts";
+import { isExposureBracket } from "./util.ts";
 import type { FocusMethod } from "./focus.ts";
 import type { DeghostLevel, HdrMethod, ToneMapper } from "./hdr.ts";
 import type { PanoBlend } from "./pano.ts";
@@ -100,7 +101,7 @@ export const MIN_FRAMES = 2;
 
 /** Human-readable, per-mode reason the current selection can't run, or null. */
 export function validateSelection(mode: StackMode, count: number): string | null {
-  if (count < MIN_FRAMES) return `Select at least ${MIN_FRAMES} photos to ${MODE_LABEL[mode].toLowerCase()}.`;
+  if (count < MIN_FRAMES) return `Select at least ${MIN_FRAMES} photos for the ${MODE_NOUN[mode]}.`;
   return null;
 }
 
@@ -229,10 +230,7 @@ export const PREVIEW_WORK_EDGE = 1100;
  *  reads as an exposure bracket → HDR. Identical exposures can't distinguish a
  *  focus ramp from a panorama, so the caller keeps its current mode. */
 export function suggestMode(shutterSeconds: (number | null)[]): StackMode | null {
-  const secs = shutterSeconds.filter((s): s is number => s != null && s > 0);
-  if (secs.length < 2) return null;
-  const spread = Math.max(...secs) / Math.min(...secs);
-  return spread >= 1.5 ? "hdr" : null;
+  return isExposureBracket(shutterSeconds) ? "hdr" : null;
 }
 
 export function longEdgeForPreset(value: string): number {
@@ -364,7 +362,7 @@ export function preflightMemory(
     ok: false,
     estimatedBytes,
     reason:
-      `This ${MODE_LABEL[mode].toLowerCase()} needs ~${need} MB of processing memory — beyond the ` +
+      `This ${MODE_NOUN[mode]} needs ~${need} MB of processing memory — beyond the ` +
       `engine's limit. ` +
       (suggestion
         ? `Set Working resolution to ${suggestion.label} (or lower) and try again.`

@@ -15,6 +15,15 @@ export function clamp(v: number, lo: number, hi: number): number {
  *  the sRGB toe deviation is negligible at panorama-blending precision. */
 export const EXPOSURE_GAMMA = 2.2;
 
+/** True when the shutter speeds spread at least 1.5× (about half a stop): an
+ *  exposure bracket rather than repeats of one exposure. Missing or
+ *  non-positive times are ignored. */
+export function isExposureBracket(seconds: readonly (number | null | undefined)[]): boolean {
+  const secs = seconds.filter((s): s is number => s != null && isFinite(s) && s > 0);
+  if (secs.length < 2) return false;
+  return Math.max(...secs) / Math.min(...secs) >= 1.5;
+}
+
 /** Linear exposure of a frame relative to (1 s, f/1, ISO 100): t·(ISO/100)/N².
  *  Two frames of the same scene render with brightness in this ratio, so it is
  *  the exact compensation for an auto-exposure sweep. `seconds` is the shutter

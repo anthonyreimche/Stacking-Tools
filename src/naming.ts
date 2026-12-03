@@ -14,6 +14,13 @@ export const MODE_LABEL: Record<StackMode, string> = {
   pano: "Panorama",
 };
 
+/** Each mode's label as it reads mid-sentence. */
+export const MODE_NOUN: Record<StackMode, string> = {
+  focus: "focus stack",
+  hdr: "HDR merge",
+  pano: "panorama",
+};
+
 /** Filename without its final extension ("IMG_001.NEF" → "IMG_001"). */
 export function stripExt(name: string): string {
   const i = name.lastIndexOf(".");

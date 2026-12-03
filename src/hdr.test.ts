@@ -250,3 +250,19 @@ test("radiance HDR renders bright, colour-true and with the blown sun white", as
   assert.ok(core > 240 && core > ring, `sun core white (${core.toFixed(0)} vs surroundings ${ring.toFixed(0)})`);
   out.delete(); o8.delete(); shots.forEach((s) => s.mat.delete());
 });
+
+test("radiance falls back to fusion when the frames share one shutter speed", async () => {
+  // Equal times give Debevec no exposure ladder to calibrate against: it runs
+  // for minutes and recovers nothing a fusion wouldn't.
+  const rad = makeRadiance();
+  const a = capture(rad, 0, [0, 0], null);
+  const b = capture(rad, 0, [2, 1], null);
+  const steps: string[] = [];
+  const opts = { align: false, tonemap: "reinhard" as const, exposureTimes: [a.seconds, b.seconds] };
+  const out = await hdrMerge(cv, [a.mat, b.mat], { ...opts, method: "radiance", onProgress: (_f, msg) => void steps.push(msg) });
+  assert.ok(steps.includes("Fusing exposures…"), steps.join(" | "));
+  assert.ok(!steps.includes("Recovering radiance…"), steps.join(" | "));
+  const fused = await hdrMerge(cv, [a.mat, b.mat], { ...opts, method: "fusion" });
+  assert.ok(maxAbsDiff(out, fused) < 1e-3, "same image as a fusion");
+  out.delete(); fused.delete(); a.mat.delete(); b.mat.delete();
+});

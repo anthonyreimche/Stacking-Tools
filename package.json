@@ -1,7 +1,7 @@
 {
   "name": "safelight-stacking-tools",
   "private": true,
-  "version": "2.7.4",
+  "version": "2.7.5",
   "description": "Focus stacking, HDR exposure merge and panorama stitching for SafeLight — feature-based alignment, Laplacian-pyramid fusion and multi-band blending, powered by a bundled OpenCV (runs entirely offline).",
   "type": "module",
   "scripts": {

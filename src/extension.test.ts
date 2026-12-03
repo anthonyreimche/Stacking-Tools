@@ -7,6 +7,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
+import { readFileSync } from "node:fs";
 import { build } from "esbuild";
 import { shutterSeconds } from "./test-support/shutter-seconds.ts";
 
@@ -22,9 +23,16 @@ interface Notice {
   closed: boolean;
 }
 
+interface SettingsField {
+  key: string;
+  label: string;
+  options?: { value: string; label: string }[];
+}
+
 interface Registered {
   windows: { id: string; title: string; component: () => Element | null; maximizable?: boolean }[];
-  menus: { onClick: (ids: string[]) => void }[];
+  menus: { label: (ids: string[]) => string; onClick: (ids: string[]) => void }[];
+  settings: { fields: SettingsField[] }[];
 }
 
 interface Extension {
@@ -105,13 +113,14 @@ class FakeWorker {
  *  renders the extension's own components. */
 const KIT = new Map<unknown, string>();
 
-function fakeHost(exif: Record<string, Record<string, unknown>> = {}) {
-  const registered: Registered = { windows: [], menus: [] };
+function fakeHost(exif: Record<string, Record<string, unknown>> = {}, ids = ["b", "a"], unrenderable: string[] = []) {
+  const registered: Registered = { windows: [], menus: [], settings: [] };
   const openWindows = new Set<string>();
   const notices: Notice[] = [];
   const cleanups: (() => void)[] = [];
+  let rerenders = 0;
   const settings = new Map<string, unknown>();
-  const photos = ["b", "a"].map((id) => ({ id, filename: `IMG_${id}.jpg`, exif: exif[id] ?? {}, width: 40, height: 30 }));
+  const photos = ids.map((id) => ({ id, filename: `IMG_${id}.jpg`, exif: exif[id] ?? {}, width: 40, height: 30 }));
   const component = (name: string) => {
     const c = (props: Record<string, unknown>) => ({ type: name, props, children: [] });
     KIT.set(c, name);
@@ -119,7 +128,7 @@ function fakeHost(exif: Record<string, Record<string, unknown>> = {}) {
   };
   const react = {
     createElement: (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]): Element => ({ type, props, children }),
-    useState: <T>(init: T) => [init, () => undefined],
+    useState: <T>(init: T) => [init, () => void rerenders++],
     useEffect: (fn: () => (() => void) | void) => {
       const cleanup = fn();
       if (cleanup) cleanups.push(cleanup);
@@ -140,7 +149,8 @@ function fakeHost(exif: Record<string, Record<string, unknown>> = {}) {
     },
     library: { shutterSeconds },
     export: {
-      renderPhotos: async (list: typeof photos) => list.map((photo) => ({ photo, blob: new Blob(["x"]), width: 40, height: 30 })),
+      renderPhotos: async (list: typeof photos) =>
+        list.map((photo) => ({ photo, blob: unrenderable.includes(photo.id) ? null : new Blob(["x"]), width: 40, height: 30 })),
     },
     ui: {
       notify: (options: Notice["options"]) => {
@@ -156,6 +166,9 @@ function fakeHost(exif: Record<string, Record<string, unknown>> = {}) {
       Section: component("Section"),
       ProgressBar: component("ProgressBar"),
       Badge: component("Badge"),
+      Text: component("Text"),
+      Callout: component("Callout"),
+      Stack: component("Stack"),
     },
     windows: {
       open: (id: string) => void openWindows.add(id),
@@ -167,9 +180,9 @@ function fakeHost(exif: Record<string, Record<string, unknown>> = {}) {
     registerWindow: (c: Registered["windows"][number]) => void registered.windows.push(c),
     registerGridMenuItem: (c: Registered["menus"][number]) => void registered.menus.push(c),
     registerKeybinding: () => undefined,
-    registerSettings: () => undefined,
+    registerSettings: (c: Registered["settings"][number]) => void registered.settings.push(c),
   };
-  return { api, registered, notices, cleanups, settings, openWindows };
+  return { api, registered, notices, cleanups, settings, openWindows, rerenders: () => rerenders };
 }
 
 /** Render the extension's own components in `el`, leaving kit elements as
@@ -219,11 +232,20 @@ const turns = async (n = 5) => {
 const ext = await loadExtension();
 (globalThis as { Worker?: unknown }).Worker = FakeWorker;
 
+test("the grid menu item counts photos in the singular and plural", () => {
+  const host = fakeHost();
+  ext.activate(host.api);
+  const { label } = host.registered.menus[0];
+  assert.equal(label(["a"]), "Merge 1 photo…");
+  assert.equal(label(["a", "b"]), "Merge 2 photos…");
+  ext.deactivate();
+});
+
 test("merging from one photo says why in an error notice", () => {
   const host = fakeHost();
   ext.activate(host.api);
   host.registered.menus[0].onClick(["a"]);
-  assert.deepEqual(host.notices.map((n) => n.options), [{ message: "Select at least 2 photos to focus stack.", tone: "error" }]);
+  assert.deepEqual(host.notices.map((n) => n.options), [{ message: "Select at least 2 photos for the focus stack.", tone: "error" }]);
   ext.deactivate();
 });
 
@@ -313,7 +335,8 @@ test("a failed preview shows only its error, and the Merge tooltip says the full
   const el = dialog(host);
   const error = find(el, "boom");
   assert.ok(error);
-  assert.equal((error.props?.style as Record<string, unknown>).color, "var(--color-label-red)");
+  assert.equal(error.type, "Text");
+  assert.equal(error.props?.tone, "danger");
   assert.equal(findBy(el, (e) => e.children.some((c) => typeof c === "string" && c.includes("still merge"))), null);
   assert.match(String(find(el, "Merge")!.props?.title), /can succeed where the preview failed/);
   await turns();
@@ -347,6 +370,27 @@ test("option explanations ride on the controls as tooltips, not on wrappers", as
   el = dialog(host);
   const deghost = fieldControl(el, "Deghost")!.props?.options as { value: string; title?: string }[];
   assert.ok(deghost.every((o) => o.title));
+  await turns();
+  ext.deactivate();
+});
+
+test("each toggle's explanation is its field's own tooltip, not a wrapper's", async () => {
+  const host = fakeHost();
+  ext.activate(host.api);
+  const toggleTips: [string, string, RegExp][] = [
+    ["focus", "Auto-align frames", /^Register each slice/],
+    ["hdr", "Auto-align frames", /^Align handheld brackets/],
+    ["pano", "Straighten horizon", /^Level the camera track/],
+    ["pano", "Deghost", /^Give every pixel to a single frame/],
+  ];
+  host.registered.menus[0].onClick(["a", "b"]);
+  for (const [mode, label, tip] of toggleTips) {
+    host.settings.set("mode", mode);
+    const el = dialog(host);
+    const field = findBy(el, (e) => e.type === "Field" && e.props?.label === label);
+    assert.match(String(field?.props?.title), tip, `${mode} ${label}`);
+    assert.equal(findBy(el, (e) => e.type === "div" && !!e.props?.title && !!findBy(e, (f) => f.props?.label === label)), null);
+  }
   await turns();
   ext.deactivate();
 });
@@ -389,5 +433,128 @@ test("a run shows its progress in one notice, then takes it down for the result"
   assert.equal(progress.closed, true);
   assert.deepEqual(result.options, { message: "Focus stack failed: boom", tone: "error" });
   assert.equal(host.notices.length, 2);
+  ext.deactivate();
+});
+
+/** Every element in `el` whose inline style sets a font size. */
+function fixedFontSizes(el: unknown): Element[] {
+  const hits: Element[] = [];
+  findBy(el, (e) => {
+    if ((e.props?.style as Record<string, unknown> | undefined)?.fontSize != null) hits.push(e);
+    return false;
+  });
+  return hits;
+}
+
+const textHolder = (el: unknown, text: string) =>
+  findBy(el, (e) => (e.type === "Text" || e.type === "Callout") && !!findBy(e, (c) => c.children.some((t) => typeof t === "string" && t.includes(text))));
+
+test("the dialogue's own messages are kit text that grows with Larger text, never a fixed inline size", async () => {
+  const host = fakeHost({}, ["b", "a", "c"], ["c"]);
+  ext.activate(host.api);
+  host.registered.menus[0].onClick(["a", "b", "c"]);
+  let busy: Element | null = null;
+  for (let i = 0; i < 10 && !busy; i++) {
+    await turns(1);
+    const el = dialog(host);
+    if (findBy(el, (e) => e.type === "ProgressBar")) busy = el;
+  }
+  assert.ok(busy, "the preview overlay showed its progress");
+  const busyMsg = findBy(busy, (e) => e.type === "Text" && e.children.some((c) => typeof c === "string" && c.endsWith("…")));
+  assert.ok(busyMsg, "the progress message is kit Text");
+  assert.deepEqual(fixedFontSizes(busy), []);
+
+  await turns(10);
+  let el = dialog(host);
+  assert.ok(textHolder(el, "boom"), "the preview error is kit text");
+  assert.ok(textHolder(el, "could not render IMG_c.jpg"), "the source note is kit text");
+  assert.deepEqual(fixedFontSizes(el), []);
+
+  (find(el, "Merge")!.props?.onClick as () => void)();
+  host.registered.menus[0].onClick(["a", "b", "c"]);
+  el = dialog(host);
+  assert.ok(textHolder(el, "Another merge is still running"), "the busy line is kit text");
+  assert.deepEqual(fixedFontSizes(el), []);
+  await turns(10);
+  ext.deactivate();
+});
+
+test("the Merge tooltip names the mode as the mode's label does", async () => {
+  const host = fakeHost();
+  ext.activate(host.api);
+  host.registered.menus[0].onClick(["a", "b"]);
+  for (const [mode, title] of [["focus", "focus stack"], ["hdr", "HDR merge"], ["pano", "panorama"]]) {
+    host.settings.set("mode", mode);
+    assert.equal(find(dialog(host), "Merge")!.props?.title, `Run the full-resolution ${title}`);
+  }
+  await turns();
+  ext.deactivate();
+});
+
+test("feature matching is a panorama option in the window, in Preferences and in the README", async () => {
+  const host = fakeHost();
+  ext.activate(host.api);
+  const pref = host.registered.settings[0].fields.find((f) => f.key === "featureDensity")!;
+  assert.equal(pref.label, "Panorama: feature matching");
+  for (const mode of ["focus", "hdr"]) {
+    host.settings.set("mode", mode);
+    host.registered.menus[0].onClick(["a", "b"]);
+    assert.equal(findBy(dialog(host), (e) => e.type === "Field" && e.props?.label === "Feature matching"), null, mode);
+  }
+  host.settings.set("mode", "pano");
+  const control = fieldControl(dialog(host), "Feature matching")!;
+  assert.deepEqual(pref.options, control.props?.options);
+
+  const readme = readFileSync(fileURLToPath(new URL("../README.md", import.meta.url)), "utf8");
+  assert.match(readme, /^\| Panorama \| Feature matching \|/m);
+  assert.doesNotMatch(readme, /^\| All \| Feature matching \|/m);
+  await turns();
+  ext.deactivate();
+});
+
+test("the README names the HDR deghost levels as the window does", async () => {
+  const host = fakeHost();
+  ext.activate(host.api);
+  host.settings.set("mode", "hdr");
+  host.registered.menus[0].onClick(["a", "b"]);
+  const labels = (fieldControl(dialog(host), "Deghost")!.props?.options as { label: string }[]).map((o) => o.label);
+  const readme = readFileSync(fileURLToPath(new URL("../README.md", import.meta.url)), "utf8");
+  assert.ok(readme.includes(`| HDR | Deghost | ${labels.join(" / ")} `), labels.join(" / "));
+  await turns();
+  ext.deactivate();
+});
+
+test("nothing in the sidebar's scroll shrinks below its own height, so the mode switch stays clickable when the options run long", async () => {
+  const host = fakeHost();
+  ext.activate(host.api);
+  host.settings.set("mode", "pano");
+  host.registered.menus[0].onClick(["a", "b"]);
+  const scroll = findBy(dialog(host), (e) => (e.props?.style as Record<string, unknown> | undefined)?.overflowY === "auto");
+  assert.ok(scroll && findBy(scroll, (e) => e.type === "SegmentedControl"), "the mode switch sits in the scrolling sidebar");
+  const style = scroll.props?.style as Record<string, unknown>;
+  const shrinkable = style.display === "flex"
+    ? (scroll.children.filter(Boolean) as Element[]).filter((c) => (c.props?.style as Record<string, unknown> | undefined)?.flexShrink !== 0)
+    : [];
+  assert.deepEqual(shrinkable.map((c) => c.type), []);
+  await turns();
+  ext.deactivate();
+});
+
+test("the busy line and the disabled Merge clear as soon as the other merge ends, without touching an option", async () => {
+  const host = fakeHost();
+  ext.activate(host.api);
+  host.registered.menus[0].onClick(["a", "b"]);
+  await turns(10);
+  (find(dialog(host), "Merge")!.props?.onClick as () => void)();
+  host.registered.menus[0].onClick(["a", "b"]);
+  let el = dialog(host);
+  assert.ok(textHolder(el, "Another merge is still running"));
+  assert.equal(find(el, "Merge")!.props?.disabled, true);
+  const before = host.rerenders();
+  await turns(10);
+  assert.ok(host.rerenders() > before, "the open dialogue redraws when the run ends");
+  el = dialog(host);
+  assert.equal(textHolder(el, "Another merge is still running"), null);
+  assert.equal(find(el, "Merge")!.props?.disabled, false);
   ext.deactivate();
 });

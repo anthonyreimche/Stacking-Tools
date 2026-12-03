@@ -42,7 +42,7 @@
 import type { CV, Mat, MatVector } from "./cv.ts";
 import { freeAll } from "./mem.ts";
 import { toGray, homographyBetween, warpPerspectiveTo, matmul3 } from "./align.ts";
-import { tick } from "./util.ts";
+import { isExposureBracket, tick } from "./util.ts";
 import { samplesOf, to255Scale, to8BitProxy, toFloat255 } from "./depth.ts";
 
 export type HdrMethod = "fusion" | "radiance";
@@ -741,9 +741,12 @@ export async function hdrMerge(
   }
 
   const haveTimes = times.every((t) => isFinite(t) && t > 0);
+  // Without a spread of exposures Debevec has nothing to calibrate against and
+  // runs for minutes, so repeats of one exposure fuse instead.
   const canRadiance =
     opts.method === "radiance" &&
     haveTimes &&
+    isExposureBracket(times) &&
     typeof cv.CalibrateDebevec === "function";
 
   opts.onProgress?.(0.5, canRadiance ? "Recovering radiance…" : "Fusing exposures…");

@@ -690,6 +690,11 @@
     return v < lo ? lo : v > hi ? hi : v;
   }
   var EXPOSURE_GAMMA = 2.2;
+  function isExposureBracket(seconds) {
+    const secs = seconds.filter((s) => s != null && isFinite(s) && s > 0);
+    if (secs.length < 2) return false;
+    return Math.max(...secs) / Math.min(...secs) >= 1.5;
+  }
   function exposureFromExif(seconds, aperture, iso) {
     if (seconds == null || seconds <= 0 || !aperture || !iso || aperture <= 0 || iso <= 0) return null;
     return seconds * (iso / 100) / (aperture * aperture);
@@ -1458,7 +1463,7 @@
       working = deghosted;
     }
     const haveTimes = times.every((t) => isFinite(t) && t > 0);
-    const canRadiance = opts.method === "radiance" && haveTimes && typeof cv.CalibrateDebevec === "function";
+    const canRadiance = opts.method === "radiance" && haveTimes && isExposureBracket(times) && typeof cv.CalibrateDebevec === "function";
     opts.onProgress?.(0.5, canRadiance ? "Recovering radiance\u2026" : "Fusing exposures\u2026");
     await tick();
     let result;
@@ -3202,10 +3207,10 @@
   }
 
   // src/naming.ts
-  var MODE_LABEL = {
-    focus: "Focus stack",
+  var MODE_NOUN = {
+    focus: "focus stack",
     hdr: "HDR merge",
-    pano: "Panorama"
+    pano: "panorama"
   };
   function naturalCompare(a, b) {
     return a.localeCompare(b, void 0, { numeric: true, sensitivity: "base" });
@@ -3280,7 +3285,7 @@
     return {
       ok: false,
       estimatedBytes,
-      reason: `This ${MODE_LABEL[mode].toLowerCase()} needs ~${need} MB of processing memory \u2014 beyond the engine's limit. ` + (suggestion ? `Set Working resolution to ${suggestion.label} (or lower) and try again.` : `Select fewer photos or a lower Working resolution and try again.`)
+      reason: `This ${MODE_NOUN[mode]} needs ~${need} MB of processing memory \u2014 beyond the engine's limit. ` + (suggestion ? `Set Working resolution to ${suggestion.label} (or lower) and try again.` : `Select fewer photos or a lower Working resolution and try again.`)
     };
   }
 
