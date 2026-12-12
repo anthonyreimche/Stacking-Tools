@@ -52,6 +52,7 @@ import {
 } from "./pyramid.ts";
 import { tick, clamp, EXPOSURE_GAMMA } from "./util.ts";
 import { cutOverlap } from "./graphcut.ts";
+import { say } from "./messages.ts";
 import {
   bundleAdjust,
   centerYaw,
@@ -756,11 +757,11 @@ export async function stitchCylindrical(
   opts: CylOptions,
 ): Promise<{ canvasW: number; canvasH: number; quarterTurn: boolean }> {
   const n = sources.length;
-  if (n < 2) throw new Error("Panorama stitching needs at least 2 photos.");
+  if (n < 2) throw new Error(say("Panorama stitching needs at least 2 photos."));
   const progress = opts.onProgress ?? (() => {});
 
   // ── 1. Smalls, matches, bundle adjustment ──────────────────────────────────
-  progress(0.16, "Matching frames…");
+  progress(0.16, say("Matching frames…"));
   const smalls: Mat[] = [];
   for (const s of sources) smalls.push(await s.decodeSmall(SMALL_EDGE));
   const smallScale = smalls[0].cols / sources[0].width;
@@ -779,12 +780,13 @@ export async function stitchCylindrical(
       const mp = matchPairs(cv, grays[i], grays[i + 1], opts.nfeatures);
       if (!mp || mp.inliers < 12)
         throw new Error(
-          `Couldn't find enough overlap between image ${i + 1} and ${i + 2}. ` +
-            `Ensure the photos overlap by ~30% and are a single left-to-right row. ` +
-            `Raising Feature matching may help low-texture scenes.`,
+          say(
+            "Couldn't find enough overlap between image {first} and {second}. Ensure the photos overlap by ~30% and are a single left-to-right row. Raising Feature matching may help low-texture scenes.",
+            { first: i + 1, second: i + 2 },
+          ),
         );
       adjacent.push(mp);
-      progress(0.16 + 0.06 * ((i + 1) / (n - 1)), `Matching ${i + 1}/${n - 1}`);
+      progress(0.16 + 0.06 * ((i + 1) / (n - 1)), say("Matching {done}/{total}", { done: i + 1, total: n - 1 }));
       await tick();
     }
   } finally {
@@ -844,7 +846,7 @@ export async function stitchCylindrical(
     rInit.push(m3Mul(rInit[i], rel));
   }
 
-  progress(0.26, "Refining alignment…");
+  progress(0.26, say("Refining alignment…"));
   await tick();
   const capPts = <T,>(arr: T[], max: number): T[] => {
     if (arr.length <= max) return arr;
@@ -896,7 +898,7 @@ export async function stitchCylindrical(
   const k1 = ba.k1;
   const k2 = ba.k2;
   let Rs = ba.R;
-  if (ba.rmse > 25) progress(0.3, "Alignment is approximate — expect soft overlaps");
+  if (ba.rmse > 25) progress(0.3, say("Alignment is approximate — expect soft overlaps"));
   if (opts.straighten) Rs = waveCorrect(Rs);
   const turned = sweepAcross(Rs);
   Rs = turned.Rs;
@@ -977,10 +979,10 @@ export async function stitchCylindrical(
   const canvasW0 = Math.ceil(maxU - uOrigin0);
   const canvasH = bottom - top;
   if (canvasH < 32 || canvasW0 < 32)
-    throw new Error("Stitch failed: frames barely overlap vertically after alignment.");
+    throw new Error(say("Stitch failed: frames barely overlap vertically after alignment."));
 
   // ── 3. Photometry + seams in low-res canvas space ──────────────────────────
-  progress(0.32, "Balancing exposure…");
+  progress(0.32, say("Balancing exposure…"));
   // Low scale keeps mask/gain memory bounded no matter how big the canvas is.
   const LS = Math.min(1 / 8, Math.sqrt(4e6 / (canvasW0 * (maxV - vOrigin))));
   const lw = Math.max(16, Math.round(canvasW0 * LS));
@@ -1013,7 +1015,7 @@ export async function stitchCylindrical(
   // balance) before seams are cut or anything is blended, and every strip
   // applies the same baked correction. The scalar estimator (with its EXIF
   // fallback) seeds the fit.
-  progress(0.34, "Matching exposures…");
+  progress(0.34, say("Matching exposures…"));
   const expGamma = estimateExposureGamma(
     cv,
     lowWarps,
@@ -1055,7 +1057,7 @@ export async function stitchCylindrical(
     lowCoverage,
   });
 
-  progress(0.36, "Finding seams…");
+  progress(0.36, say("Finding seams…"));
   // Deghost (seams) is a HYBRID blend: fine pyramid levels take the seam
   // ownership masks (single-source detail — nothing can double), coarse levels
   // take the SAME ownership heavily blurred and renormalized — regions keep
@@ -1108,8 +1110,7 @@ export async function stitchCylindrical(
   const plan = planStrips(canvasW, canvasH, opts.memoryBudget);
   if (!plan)
     throw new Error(
-      `This panorama would be ${canvasW} px wide — too wide to blend even in ` +
-        `strips. Lower the Working resolution or split the row.`,
+      say("This panorama would be {width} px wide — too wide to blend even in strips. Lower the Working resolution or split the row.", { width: canvasW }),
     );
   const { strips, levels, margin } = plan;
   // Full-res x offset of the trimmed canvas inside the photometry mats' space.
@@ -1117,7 +1118,7 @@ export async function stitchCylindrical(
 
   for (let si = 0; si < strips.length; si++) {
     const strip = strips[si];
-    progress(0.4 + 0.5 * (si / strips.length), `Blending ${si + 1}/${strips.length}`);
+    progress(0.4 + 0.5 * (si / strips.length), say("Blending {done}/{total}", { done: si + 1, total: strips.length }));
     const y0 = strip.y + top - margin; // canvas row where the padded strip starts
     const padded = strip.h + 2 * margin;
 
@@ -1262,7 +1263,7 @@ export async function stitchCylindrical(
   }
 
   freeAll(...lowCovs, ...feathers, ...(seamW ?? []), ...(seamCoarse ?? []));
-  progress(0.92, "Assembling…");
+  progress(0.92, say("Assembling…"));
   return { canvasW, canvasH, quarterTurn: turned.quarterTurn };
 }
 

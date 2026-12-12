@@ -142,6 +142,16 @@ Tips:
 | All | Output format | 16-bit TIFF, PNG, or JPEG. Very large panoramas save as TIFF. |
 | All | Working resolution | The size merges run at. Focus/HDR are bounded per frame; panoramas blend in strips and can grow far larger. |
 
+## Languages
+
+From 2.8.0, on Safelight 3.2.11 or newer, the merge window, its notices and
+progress, the merge's error messages, the grid menu item, the shortcut and
+Preferences ▸ Stacking Tools follow Safelight's language: English, French,
+German, Simplified Chinese and Traditional Chinese. The translations are in
+`locales/`, keyed by the English text; `locales/en.json` holds only the
+English plural forms. Each run hands the worker its messages in the language
+in use. Low-level decoder and OpenCV failures stay in English.
+
 ## Install
 
 **From the Extensions store** (recommended): search for *Stacking Tools* in

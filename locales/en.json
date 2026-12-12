@@ -1,0 +1,10 @@
+{
+  "Merge {count} photos…": {
+    "one": "Merge {count} photo…",
+    "other": "Merge {count} photos…"
+  },
+  "{count} photos": {
+    "one": "{count} photo",
+    "other": "{count} photos"
+  }
+}

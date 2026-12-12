@@ -43,6 +43,7 @@ import {
 } from "./pyramid.ts";
 import { tick, clamp } from "./util.ts";
 import { toFloat255 } from "./depth.ts";
+import { say } from "./messages.ts";
 
 export type FocusMethod = "detail" | "smooth";
 
@@ -299,7 +300,7 @@ async function fuseDetail(
     freePyramid(pyr);
     if (covPyr) freePyramid(covPyr);
 
-    opts.onProgress?.(0.15 + 0.7 * ((k + 1) / order.length), `Fusing frame ${k + 1}/${n}`);
+    opts.onProgress?.(0.15 + 0.7 * ((k + 1) / order.length), say("Fusing frame {done}/{total}", { done: k + 1, total: n }));
     await tick();
   }
 
@@ -316,7 +317,7 @@ async function fuseDetail(
   freeAll(...bestEnergy);
   aligner.dispose();
   if (anyWarn)
-    opts.onProgress?.(0.9, "Some frames could not be auto-aligned — used as shot");
+    opts.onProgress?.(0.9, say("Some frames could not be auto-aligned — used as shot"));
   return result; // 32FC3, 0..255
 }
 
@@ -381,7 +382,7 @@ async function fuseSmooth(
       cv.add(sumW!, w, sumW!);
     }
     freeAll(f32, coverage, gray, lap, energy, w, w3, contrib);
-    opts.onProgress?.(0.15 + 0.7 * ((k + 1) / n), `Weighting frame ${k + 1}/${n}`);
+    opts.onProgress?.(0.15 + 0.7 * ((k + 1) / n), say("Weighting frame {done}/{total}", { done: k + 1, total: n }));
     await tick();
   }
 
@@ -391,7 +392,7 @@ async function fuseSmooth(
   freeAll(weightedSum, sumW, sumW3);
   aligner.dispose();
   if (anyWarn)
-    opts.onProgress?.(0.9, "Some frames could not be auto-aligned — used as shot");
+    opts.onProgress?.(0.9, say("Some frames could not be auto-aligned — used as shot"));
   return result; // 32FC3, 0..255
 }
 
@@ -406,8 +407,8 @@ export async function focusStack(
   count: number,
   opts: FocusOptions,
 ): Promise<Mat> {
-  if (count < 2) throw new Error("Focus stacking needs at least 2 photos.");
-  opts.onProgress?.(0.15, "Aligning and fusing…");
+  if (count < 2) throw new Error(say("Focus stacking needs at least 2 photos."));
+  opts.onProgress?.(0.15, say("Aligning and fusing…"));
   return opts.method === "smooth"
     ? fuseSmooth(cv, getFrame, count, opts)
     : fuseDetail(cv, getFrame, count, opts);

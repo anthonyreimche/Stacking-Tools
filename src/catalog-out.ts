@@ -6,6 +6,7 @@ import type { SafelightAPI, CatalogPhoto } from "./safelight.ts";
 import type { StackResult } from "./pipeline.ts";
 import { OUTPUT_EXT, OUTPUT_MIME } from "./io.ts";
 import { outputBaseName, uniqueFilename, type StackMode } from "./naming.ts";
+import { say } from "./messages.ts";
 
 export interface AddResult {
   ok: boolean;
@@ -67,8 +68,7 @@ export async function addStackedPhoto(
   if (!dir)
     return {
       ok: false,
-      reason:
-        "The source photos have no writable folder handle. Open their folder in the Library, then try again.",
+      reason: say("The source photos have no writable folder handle. Open their folder in the Library, then try again."),
     };
 
   const base = outputBaseName(sources.map((p) => p.filename), mode);
@@ -81,9 +81,10 @@ export async function addStackedPhoto(
   } catch (e) {
     return {
       ok: false,
-      reason:
-        `Couldn't write ${filename} to the source folder — it may be read-only ` +
-        `(e.g. a memory card). ${(e as Error)?.message ?? ""}`.trim(),
+      reason: say("Couldn't write {filename} to the source folder — it may be read-only (e.g. a memory card). {reason}", {
+        filename,
+        reason: (e as Error)?.message ?? "",
+      }).trim(),
     };
   }
 

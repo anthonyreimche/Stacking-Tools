@@ -44,6 +44,7 @@ import { freeAll } from "./mem.ts";
 import { toGray, homographyBetween, warpPerspectiveTo, matmul3 } from "./align.ts";
 import { isExposureBracket, tick } from "./util.ts";
 import { samplesOf, to255Scale, to8BitProxy, toFloat255 } from "./depth.ts";
+import { say } from "./messages.ts";
 
 export type HdrMethod = "fusion" | "radiance";
 export type ToneMapper = "reinhard" | "drago" | "mantiuk";
@@ -709,7 +710,7 @@ export async function hdrMerge(
   frames: Mat[],
   opts: HdrOptions,
 ): Promise<Mat> {
-  if (frames.length < 2) throw new Error("HDR merge needs at least 2 photos.");
+  if (frames.length < 2) throw new Error(say("HDR merge needs at least 2 photos."));
 
   const order = exposureOrder(cv, frames, opts.exposureTimes);
   const sorted = order.map((k) => frames[k]);
@@ -717,12 +718,12 @@ export async function hdrMerge(
 
   let aligned: Mat[] | null = null;
   if (opts.align) {
-    opts.onProgress?.(0.25, "Aligning exposures…");
+    opts.onProgress?.(0.25, say("Aligning exposures…"));
     await tick();
     aligned = alignExposures(
       cv,
       sorted,
-      (nWarn) => opts.onProgress?.(0.35, `${nWarn} frame(s) couldn't be aligned — used as shot`),
+      (nWarn) => opts.onProgress?.(0.35, say("{count} frame(s) couldn't be aligned — used as shot", { count: nWarn })),
       opts.release,
     );
     if (opts.release) freeAll(...frames);
@@ -732,7 +733,7 @@ export async function hdrMerge(
   let deghosted: Mat[] | null = null;
   const deghost = opts.deghost ?? "off";
   if (deghost !== "off") {
-    opts.onProgress?.(0.4, "Removing ghosts…");
+    opts.onProgress?.(0.4, say("Removing ghosts…"));
     await tick();
     deghosted = deghostFrames(cv, working, deghost);
     if (aligned || opts.release) freeAll(...working);
@@ -749,7 +750,7 @@ export async function hdrMerge(
     isExposureBracket(times) &&
     typeof cv.CalibrateDebevec === "function";
 
-  opts.onProgress?.(0.5, canRadiance ? "Recovering radiance…" : "Fusing exposures…");
+  opts.onProgress?.(0.5, canRadiance ? say("Recovering radiance…") : say("Fusing exposures…"));
   await tick();
 
   let result: Mat;
@@ -763,6 +764,6 @@ export async function hdrMerge(
     if (opts.release) freeAll(...frames);
   }
 
-  opts.onProgress?.(0.9, "Finishing…");
+  opts.onProgress?.(0.9, say("Finishing…"));
   return result;
 }

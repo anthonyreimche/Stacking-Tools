@@ -104,16 +104,6 @@ var MODE_SUFFIX = {
   hdr: "hdr",
   pano: "pano"
 };
-var MODE_LABEL = {
-  focus: "Focus stack",
-  hdr: "HDR merge",
-  pano: "Panorama"
-};
-var MODE_NOUN = {
-  focus: "focus stack",
-  hdr: "HDR merge",
-  pano: "panorama"
-};
 function stripExt(name) {
   const i = name.lastIndexOf(".");
   return i > 0 ? name.slice(0, i) : name;
@@ -142,6 +132,111 @@ function uniqueFilename(base, ext, taken) {
     i++;
   }
   return candidate;
+}
+
+// src/messages.ts
+var fill = (text, values) => text.replace(/\{(\w+)\}/g, (token, name) => values?.[name] === void 0 ? token : String(values[name]));
+var english = (key, values) => fill(key, values);
+var translate = english;
+function say(key, values) {
+  return translate(key, values);
+}
+function setTranslation(t) {
+  translate = t ?? english;
+}
+var MODE_TEXT = {
+  focus: {
+    name: "Focus stack",
+    tooFew: "Select at least {count} photos for the focus stack.",
+    saved: "Focus stack saved as {filename}.",
+    failed: "Focus stack failed: {reason}",
+    tooBig: "This focus stack needs ~{size} MB of processing memory \u2014 beyond the engine's limit. Set Working resolution to {preset} (or lower) and try again.",
+    tooBigAtAny: "This focus stack needs ~{size} MB of processing memory \u2014 beyond the engine's limit. Select fewer photos or a lower Working resolution and try again.",
+    run: "Run the full-resolution focus stack",
+    runAfterFailure: "Run the full-resolution focus stack \u2014 it uses more resolution and can succeed where the preview failed"
+  },
+  hdr: {
+    name: "HDR merge",
+    tooFew: "Select at least {count} photos for the HDR merge.",
+    saved: "HDR merge saved as {filename}.",
+    failed: "HDR merge failed: {reason}",
+    tooBig: "This HDR merge needs ~{size} MB of processing memory \u2014 beyond the engine's limit. Set Working resolution to {preset} (or lower) and try again.",
+    tooBigAtAny: "This HDR merge needs ~{size} MB of processing memory \u2014 beyond the engine's limit. Select fewer photos or a lower Working resolution and try again.",
+    run: "Run the full-resolution HDR merge",
+    runAfterFailure: "Run the full-resolution HDR merge \u2014 it uses more resolution and can succeed where the preview failed"
+  },
+  pano: {
+    name: "Panorama",
+    tooFew: "Select at least {count} photos for the panorama.",
+    saved: "Panorama saved as {filename}.",
+    failed: "Panorama failed: {reason}",
+    tooBig: "This panorama needs ~{size} MB of processing memory \u2014 beyond the engine's limit. Set Working resolution to {preset} (or lower) and try again.",
+    tooBigAtAny: "This panorama needs ~{size} MB of processing memory \u2014 beyond the engine's limit. Select fewer photos or a lower Working resolution and try again.",
+    run: "Run the full-resolution panorama",
+    runAfterFailure: "Run the full-resolution panorama \u2014 it uses more resolution and can succeed where the preview failed"
+  }
+};
+var MESSAGES = [
+  // The run and the preview, on the main thread
+  "{mode} \u2014 {step}",
+  "Stacking Tools is already working on a merge.",
+  "Preparing\u2026",
+  "Rendering source photos\u2026",
+  "Rendering {done}/{total}",
+  "Rendering sources {done}/{total}\u2026",
+  "Preparing preview\u2026",
+  "Failed to save the result.",
+  "The processing worker failed to start.",
+  "{names} and {count} more",
+  "Could not render enough of the selected photos to merge: {rendered} of {total} rendered, and a merge needs at least {min}. Skipped: {names}.",
+  "Using {rendered} of {total} photos; could not render {names}.",
+  "The source photos have no writable folder handle. Open their folder in the Library, then try again.",
+  "Couldn't write {filename} to the source folder \u2014 it may be read-only (e.g. a memory card). {reason}",
+  // The worker's steps
+  "Loading image engine (first run)\u2026",
+  "Decoding sources\u2026",
+  "Decoding {done}/{total}",
+  "Encoding output\u2026",
+  "Done",
+  "Aligning and fusing\u2026",
+  "Some frames could not be auto-aligned \u2014 used as shot",
+  "{count} frame(s) couldn't be aligned \u2014 used as shot",
+  "Fusing frame {done}/{total}",
+  "Weighting frame {done}/{total}",
+  "Aligning exposures\u2026",
+  "Removing ghosts\u2026",
+  "Recovering radiance\u2026",
+  "Fusing exposures\u2026",
+  "Finishing\u2026",
+  "Detecting overlaps\u2026",
+  "Matching frames\u2026",
+  "Matching {done}/{total}",
+  "Refining alignment\u2026",
+  "Alignment is approximate \u2014 expect soft overlaps",
+  "Balancing exposure\u2026",
+  "Matching exposures\u2026",
+  "Finding seams\u2026",
+  "Blending {done}/{total}",
+  "Collapsing blend\u2026",
+  "Assembling\u2026",
+  // The worker's errors
+  "Ran out of processing memory. Lower the Working resolution in the Stacking panel (Output section) and try again.",
+  "Focus stacking needs at least 2 photos.",
+  "HDR merge needs at least 2 photos.",
+  "Panorama stitching needs at least 2 photos.",
+  "Couldn't find enough overlap between image {first} and {second}. Ensure the photos are in order and overlap by ~30%.",
+  "Couldn't find enough overlap between image {first} and {second}. Ensure the photos overlap by ~30% and are a single left-to-right row. Raising Feature matching may help low-texture scenes.",
+  "Stitch failed: degenerate alignment produced an invalid canvas.",
+  "Stitch failed: frames barely overlap vertically after alignment.",
+  "Panorama canvas would be {size} MP (limit {limit} MP). Lower the processing size or select fewer frames.",
+  "After alignment the panorama canvas is {size} MP \u2014 too large to blend in memory. Try the Feather blend, or a lower Working resolution.",
+  "After alignment the panorama canvas is {size} MP \u2014 too large to blend in memory. Lower the Working resolution and try again.",
+  "This panorama would be {width} px wide \u2014 too wide to blend even in strips. Lower the Working resolution or split the row.",
+  "This panorama would be ~{width} px wide \u2014 too wide to blend even in strips. Lower the Working resolution or split the row.",
+  ...Object.values(MODE_TEXT).flatMap((text) => Object.values(text))
+];
+function templates(t) {
+  return Object.fromEntries(MESSAGES.map((key) => [key, t(key)]));
 }
 
 // src/catalog-out.ts
@@ -178,7 +273,7 @@ async function addStackedPhoto(api2, sources, result, mode) {
   if (!dir)
     return {
       ok: false,
-      reason: "The source photos have no writable folder handle. Open their folder in the Library, then try again."
+      reason: say("The source photos have no writable folder handle. Open their folder in the Library, then try again.")
     };
   const base = outputBaseName(sources.map((p) => p.filename), mode);
   const ext = OUTPUT_EXT[result.format];
@@ -189,7 +284,10 @@ async function addStackedPhoto(api2, sources, result, mode) {
   } catch (e) {
     return {
       ok: false,
-      reason: `Couldn't write ${filename} to the source folder \u2014 it may be read-only ` + `(e.g. a memory card). ${e?.message ?? ""}`.trim()
+      reason: say("Couldn't write {filename} to the source folder \u2014 it may be read-only (e.g. a memory card). {reason}", {
+        filename,
+        reason: e?.message ?? ""
+      }).trim()
     };
   }
   const now = Date.now();
@@ -264,24 +362,26 @@ var PROCESSING_PRESETS = [
 ];
 var MIN_FRAMES = 2;
 function validateSelection(mode, count) {
-  if (count < MIN_FRAMES) return `Select at least ${MIN_FRAMES} photos for the ${MODE_NOUN[mode]}.`;
+  if (count < MIN_FRAMES) return say(MODE_TEXT[mode].tooFew, { count: MIN_FRAMES });
   return null;
 }
 var NAMED_SKIPS = 3;
 function nameList(names) {
   if (names.length <= NAMED_SKIPS) return names.join(", ");
-  return `${names.slice(0, NAMED_SKIPS).join(", ")} and ${names.length - NAMED_SKIPS} more`;
+  return say("{names} and {count} more", { names: names.slice(0, NAMED_SKIPS).join(", "), count: names.length - NAMED_SKIPS });
 }
 function summarizeRenders(selected, rendered) {
   const usable = rendered.filter((r) => r.blob !== null);
   const have = new Set(usable.map((r) => r.photo.id));
   const skipped = selected.filter((p) => !have.has(p.id)).map((p) => p.filename);
-  const counts = `${usable.length} of ${selected.length}`;
   if (usable.length < MIN_FRAMES) {
     return {
       usable,
       skipped,
-      error: `Could not render enough of the selected photos to merge: ${counts} rendered, and a merge needs at least ${MIN_FRAMES}. Skipped: ${nameList(skipped)}.`,
+      error: say(
+        "Could not render enough of the selected photos to merge: {rendered} of {total} rendered, and a merge needs at least {min}. Skipped: {names}.",
+        { rendered: usable.length, total: selected.length, min: MIN_FRAMES, names: nameList(skipped) }
+      ),
       note: null
     };
   }
@@ -289,7 +389,11 @@ function summarizeRenders(selected, rendered) {
     usable,
     skipped,
     error: null,
-    note: skipped.length > 0 ? `Using ${counts} photos; could not render ${nameList(skipped)}.` : null
+    note: skipped.length > 0 ? say("Using {rendered} of {total} photos; could not render {names}.", {
+      rendered: usable.length,
+      total: selected.length,
+      names: nameList(skipped)
+    }) : null
   };
 }
 function stackInputs(usable, shutterSeconds) {
@@ -400,7 +504,7 @@ function createMergeDialog(ctx) {
       PREVIEW_SOURCE_EDGE,
       (p) => {
         if (ticket === seq)
-          store.getState().patch({ previewMsg: `Rendering sources ${p.done}/${p.total}\u2026` });
+          store.getState().patch({ previewMsg: say("Rendering sources {done}/{total}\u2026", { done: p.done, total: p.total }) });
       }
     );
     const { usable, error, note } = summarizeRenders(photos, rendered);
@@ -413,7 +517,7 @@ function createMergeDialog(ctx) {
   async function computePreview() {
     const ticket = ++seq;
     const { photos, patch } = store.getState();
-    patch({ previewBusy: true, previewError: null, previewMsg: "Preparing preview\u2026", previewFrac: 0 });
+    patch({ previewBusy: true, previewError: null, previewMsg: say("Preparing preview\u2026"), previewFrac: 0 });
     try {
       const inputs = await ensureSources(photos, ticket);
       if (ticket !== seq || !store.getState().open) return;
@@ -468,6 +572,7 @@ function createMergeDialog(ctx) {
   }
   function PreviewOverlay() {
     const { ProgressBar, Text } = api2.ui;
+    const t = api2.i18n.useT();
     const busy = store((s) => s.previewBusy);
     const msg = store((s) => s.previewMsg);
     const frac = store((s) => s.previewFrac);
@@ -477,7 +582,7 @@ function createMergeDialog(ctx) {
         "div",
         { style: S.previewOverlay },
         h("div", { style: S.overlayBar }, h(ProgressBar, { value: frac })),
-        h("div", { style: S.overlayMsg }, h(Text, { role: "status" }, msg || "Computing preview\u2026"))
+        h("div", { style: S.overlayMsg }, h(Text, { role: "status" }, msg || t("Computing preview\u2026")))
       );
     if (error)
       return h(
@@ -489,25 +594,27 @@ function createMergeDialog(ctx) {
   }
   function PreviewImage() {
     const url = store((s) => s.previewUrl);
-    return url ? h("img", { src: url, style: S.previewImg, alt: "Merge preview", draggable: false }) : null;
+    const t = api2.i18n.useT();
+    return url ? h("img", { src: url, style: S.previewImg, alt: t("Merge preview"), draggable: false }) : null;
   }
   function MergeWindowContent() {
     const { Button, SegmentedControl, Select, Field, Section, Callout, Stack } = api2.ui;
     const { useState, useEffect } = React2;
+    const t = api2.i18n.useT();
     const photos = store((s) => s.photos);
     const sourceNote = store((s) => s.sourceNote);
     const previewError = store((s) => s.previewError);
     const runBusy2 = ctx.isRunBusy();
     const [, setTick] = useState(0);
-    useEffect(() => api2.settings.onChange(() => setTick((t) => t + 1)), []);
-    useEffect(() => ctx.onRunBusyChange(() => setTick((t) => t + 1)), []);
+    useEffect(() => api2.settings.onChange(() => setTick((t2) => t2 + 1)), []);
+    useEffect(() => ctx.onRunBusyChange(() => setTick((t2) => t2 + 1)), []);
     useEffect(() => () => {
       if (!api2.windows.isOpen(MERGE_WINDOW_ID)) cleanup();
     }, []);
     const opts = ctx.readOptions();
     const mode = opts.mode;
     const count = photos.length;
-    const run2 = `Run the full-resolution ${MODE_NOUN[mode]}`;
+    const run2 = t(MODE_TEXT[mode].run);
     const merge = () => {
       close();
       ctx.commitMerge(mode, photos);
@@ -525,60 +632,60 @@ function createMergeDialog(ctx) {
           h(
             Stack,
             { gap: 10 },
-            h(Section, { title: `${count} photos` }, h(ctx.SelectionStrip, { photos })),
+            h(Section, { title: t("{count} photos", { count }) }, h(ctx.SelectionStrip, { photos })),
             sourceNote ? h(Callout, { tone: "warning" }, sourceNote) : null,
             h(SegmentedControl, {
               value: mode,
               onChange: (v) => setAndPreview("mode", v),
               options: [
-                { value: "focus", label: "Focus" },
+                { value: "focus", label: t("Focus") },
                 { value: "hdr", label: "HDR" },
-                { value: "pano", label: "Panorama" }
+                { value: "pano", label: t("Panorama") }
               ]
             }),
-            h(Section, { title: "Options" }, ...ctx.renderModeOptions(setAndPreview, count)),
+            h(Section, { title: t("Options") }, ...ctx.renderModeOptions(setAndPreview, count, t)),
             h(
               Section,
-              { title: "Output" },
+              { title: t("Output") },
               h(
                 Field,
-                { label: "Format" },
+                { label: t("Format") },
                 h(Select, {
                   value: opts.output,
                   onChange: (v) => ctx.setOption("output", v),
                   // output format doesn't change the preview
                   options: [
-                    { value: "tiff16", label: "16-bit TIFF (best quality)" },
-                    { value: "png", label: "PNG (8-bit lossless)" },
-                    { value: "jpeg", label: "JPEG (smallest)" }
+                    { value: "tiff16", label: t("16-bit TIFF (best quality)") },
+                    { value: "png", label: t("PNG (8-bit lossless)") },
+                    { value: "jpeg", label: t("JPEG (smallest)") }
                   ]
                 })
               ),
               h(
                 Field,
-                { label: "Working resolution" },
+                { label: t("Working resolution") },
                 h(Select, {
-                  title: "The size the full merge runs at \u2014 the preview always runs small and fast.",
+                  title: t("The size the full merge runs at \u2014 the preview always runs small and fast."),
                   value: PROCESSING_PRESETS.find((p) => p.longEdge === opts.processingLongEdge)?.value ?? "4000",
                   onChange: (v) => ctx.setOption("processing", v),
-                  options: PROCESSING_PRESETS.map((p) => ({ value: p.value, label: p.label }))
+                  options: PROCESSING_PRESETS.map((p) => ({ value: p.value, label: t(p.label) }))
                 })
               )
             ),
-            runBusy2 ? h(Callout, { tone: "info", role: "status" }, "Another merge is still running \u2014 Merge is available when it finishes.") : null
+            runBusy2 ? h(Callout, { tone: "info", role: "status" }, t("Another merge is still running \u2014 Merge is available when it finishes.")) : null
           )
         ),
         h(
           "div",
           { style: S.footer },
-          h(Button, { full: true, onClick: close }, "Cancel"),
+          h(Button, { full: true, onClick: close }, t("Cancel")),
           h(Button, {
             variant: "primary",
             full: true,
             disabled: runBusy2,
             onClick: merge,
-            title: previewError ? `${run2} \u2014 it uses more resolution and can succeed where the preview failed` : run2
-          }, "Merge")
+            title: previewError ? t(MODE_TEXT[mode].runAfterFailure) : run2
+          }, t("Merge"))
         )
       )
     );
@@ -627,13 +734,13 @@ function runInWorker(inputs, opts, onProgress) {
       cleanup();
       if (m.type === "done") resolve(m);
       else if (m.type === "done-strips") {
-        onProgress(0.97, "Encoding output\u2026");
+        onProgress(0.97, say("Encoding output\u2026"));
         assembleStrips(strips, m.width, m.height, m.quarterTurn, opts).then(resolve, reject);
       } else reject(new Error(m.message));
     };
     const onError = (e) => {
       cleanup();
-      reject(new Error(e.message || "The processing worker failed to start."));
+      reject(new Error(e.message || say("The processing worker failed to start.")));
       recycleWorker();
     };
     const cleanup = () => {
@@ -646,7 +753,8 @@ function runInWorker(inputs, opts, onProgress) {
       type: "run",
       vendorUrl: api.assetUrl("dist/vendor/opencv.js"),
       inputs,
-      opts
+      opts,
+      messages: templates(api.i18n.t)
     };
     w.postMessage(msg);
   });
@@ -744,7 +852,7 @@ function noteResult(message, tone) {
 }
 async function run(mode, photos) {
   if (runBusy) {
-    api.ui.notify({ message: "Stacking Tools is already working on a merge.", tone: "error" });
+    api.ui.notify({ message: say("Stacking Tools is already working on a merge."), tone: "error" });
     return;
   }
   api.settings.set("mode", mode);
@@ -756,16 +864,16 @@ async function run(mode, photos) {
     return;
   }
   const opts = { ...readOptions(), mode };
-  const progress = (frac, msg) => noteProgress(`${MODE_LABEL[mode]} \u2014 ${msg}`, frac);
+  const progress = (frac, msg) => noteProgress(say("{mode} \u2014 {step}", { mode: say(MODE_TEXT[mode].name), step: msg }), frac);
   setRunBusy(true);
-  progress(0, "Preparing\u2026");
+  progress(0, say("Preparing\u2026"));
   try {
-    progress(5e-3, "Rendering source photos\u2026");
+    progress(5e-3, say("Rendering source photos\u2026"));
     const rendered = await renderSources(
       api.export,
       selected,
       opts.processingLongEdge,
-      (p) => progress(5e-3 + 0.015 * (p.total ? p.done / p.total : 0), `Rendering ${p.done}/${p.total}`)
+      (p) => progress(5e-3 + 0.015 * (p.total ? p.done / p.total : 0), say("Rendering {done}/{total}", { done: p.done, total: p.total }))
     );
     const { usable, error, note } = summarizeRenders(selected, rendered);
     if (error) throw new Error(error);
@@ -776,17 +884,17 @@ async function run(mode, photos) {
       return runInWorker(inputs, opts, progress);
     });
     const added = await addStackedPhoto(api, sourcePhotos, result, mode);
-    if (!added.ok) throw new Error(added.reason ?? "Failed to save the result.");
+    if (!added.ok) throw new Error(added.reason ?? say("Failed to save the result."));
     if (added.id) {
       cat().getState().select(added.id);
       cat().getState().setActivePhoto(added.id);
     }
-    const saved = `${MODE_LABEL[mode]} saved as ${added.filename}.`;
+    const saved = say(MODE_TEXT[mode].saved, { filename: added.filename ?? "" });
     if (note) noteResult(`${saved} ${note}`, "warning");
     else noteResult(saved, "success");
   } catch (e) {
     const msg = e?.message ?? String(e);
-    noteResult(`${MODE_LABEL[mode]} failed: ${msg}`, "error");
+    noteResult(say(MODE_TEXT[mode].failed, { reason: msg }), "error");
     recycleWorker();
   } finally {
     setRunBusy(false);
@@ -803,11 +911,12 @@ function selectionPhotos(photos, selectedIds) {
   return photos.filter((p) => selectedIds.has(p.id)).sort((a, b) => a.filename.localeCompare(b.filename, void 0, { numeric: true, sensitivity: "base" }));
 }
 function SelectionStrip({ photos }) {
+  const t = api.i18n.useT();
   const shown = photos.slice(0, STRIP_MAX);
   const extra = photos.length - shown.length;
   return h(
     "div",
-    { style: S2.strip, title: "Merged in filename order" },
+    { style: S2.strip, title: t("Merged in filename order") },
     ...shown.map(
       (p) => h(
         "div",
@@ -815,7 +924,7 @@ function SelectionStrip({ photos }) {
         p.thumbnailUrl ? h("img", { src: p.thumbnailUrl, style: S2.thumbImg, draggable: false, alt: p.filename }) : null
       )
     ),
-    extra > 0 ? h("div", { style: S2.thumbMore, title: `${extra} more` }, h(api.ui.Badge, null, `+${extra}`)) : null
+    extra > 0 ? h("div", { style: S2.thumbMore, title: t("{count} more", { count: extra }) }, h(api.ui.Badge, null, `+${extra}`)) : null
   );
 }
 var DEGHOST_TIP = "Where subjects moved between frames, use the reference exposure instead \u2014 stops ghosting in handheld brackets";
@@ -824,9 +933,9 @@ var FEATURE_DENSITY_OPTIONS = [
   { value: "high", label: "High (low-texture scenes)" },
   { value: "veryhigh", label: "Very high (difficult scenes, slow)" }
 ];
-function modeOptionFields(set, selCount) {
+function modeOptionFields(set, selCount, t) {
   const { SegmentedControl, Select, Toggle, Field } = api.ui;
-  const field = (key, label, control, title) => h(Field, { key, label, title }, control);
+  const field = (key, label, control, title) => h(Field, { key, label: t(label), title: title === void 0 ? void 0 : t(title) }, control);
   const opts = readOptions();
   const mode = opts.mode;
   if (mode === "focus")
@@ -845,8 +954,8 @@ function modeOptionFields(set, selCount) {
           size: "sm",
           onChange: (v) => set("focusMethod", v),
           options: [
-            { value: "detail", label: "Detail", title: "Max-contrast pyramid fusion \u2014 sharpest, most detail" },
-            { value: "smooth", label: "Smooth", title: "Contrast-weighted average \u2014 calmer on noise" }
+            { value: "detail", label: t("Detail"), title: t("Max-contrast pyramid fusion \u2014 sharpest, most detail") },
+            { value: "smooth", label: t("Smooth"), title: t("Contrast-weighted average \u2014 calmer on noise") }
           ]
         })
       )
@@ -867,10 +976,10 @@ function modeOptionFields(set, selCount) {
           size: "sm",
           onChange: (v) => set("hdrDeghost", v),
           options: [
-            { value: "off", label: "Off", title: "No deghosting" },
-            { value: "low", label: "Low", title: DEGHOST_TIP },
-            { value: "medium", label: "Med", title: DEGHOST_TIP },
-            { value: "high", label: "High", title: DEGHOST_TIP }
+            { value: "off", label: t("Off"), title: t("No deghosting") },
+            { value: "low", label: t("Low"), title: t(DEGHOST_TIP) },
+            { value: "medium", label: t("Med"), title: t(DEGHOST_TIP) },
+            { value: "high", label: t("High"), title: t(DEGHOST_TIP) }
           ]
         })
       ),
@@ -882,8 +991,12 @@ function modeOptionFields(set, selCount) {
           size: "sm",
           onChange: (v) => set("hdrMethod", v),
           options: [
-            { value: "fusion", label: "Exposure fusion", title: "Mertens fusion \u2014 ready to use, no tone mapping (recommended)" },
-            { value: "radiance", label: "Radiance", title: "Debevec radiance map + tone mapping \u2014 needs a bracket of EXIF shutter speeds; equal speeds fuse instead" }
+            { value: "fusion", label: t("Exposure fusion"), title: t("Mertens fusion \u2014 ready to use, no tone mapping (recommended)") },
+            {
+              value: "radiance",
+              label: t("Radiance"),
+              title: t("Debevec radiance map + tone mapping \u2014 needs a bracket of EXIF shutter speeds; equal speeds fuse instead")
+            }
           ]
         })
       ),
@@ -894,9 +1007,9 @@ function modeOptionFields(set, selCount) {
           value: opts.hdrTonemap,
           onChange: (v) => set("hdrTonemap", v),
           options: [
-            { value: "reinhard", label: "Photographic (natural)" },
-            { value: "drago", label: "Drago (logarithmic)" },
-            { value: "mantiuk", label: "Mantiuk (contrast)" }
+            { value: "reinhard", label: t("Photographic (natural)") },
+            { value: "drago", label: t("Drago (logarithmic)") },
+            { value: "mantiuk", label: t("Mantiuk (contrast)") }
           ]
         })
       ) : null
@@ -907,13 +1020,13 @@ function modeOptionFields(set, selCount) {
       "pp",
       "Projection",
       h(Select, {
-        title: "Cylindrical for a swept row of shots; planar keeps straight lines straight for 2-frame architectural pairs.",
+        title: t("Cylindrical for a swept row of shots; planar keeps straight lines straight for 2-frame architectural pairs."),
         value: opts.panoProjection,
         onChange: (v) => set("panoProjection", v),
         options: [
-          { value: "auto", label: "Auto (cylindrical for 3+ frames)" },
-          { value: "cylindrical", label: "Cylindrical" },
-          { value: "planar", label: "Planar" }
+          { value: "auto", label: t("Auto (cylindrical for 3+ frames)") },
+          { value: "cylindrical", label: t("Cylindrical") },
+          { value: "planar", label: t("Planar") }
         ]
       })
     ),
@@ -937,8 +1050,8 @@ function modeOptionFields(set, selCount) {
         size: "sm",
         onChange: (v) => set("panoBlend", v),
         options: [
-          { value: "multiband", label: "Multi-band", title: "Seamless multi-resolution blend (recommended)" },
-          { value: "feather", label: "Feather", title: "Faster distance-weighted blend" }
+          { value: "multiband", label: t("Multi-band"), title: t("Seamless multi-resolution blend (recommended)") },
+          { value: "feather", label: t("Feather"), title: t("Faster distance-weighted blend") }
         ]
       })
     ) : null,
@@ -946,10 +1059,10 @@ function modeOptionFields(set, selCount) {
       "pf",
       "Feature matching",
       h(Select, {
-        title: "How many alignment features to detect. Raise it for low-texture scenes that fail to match.",
+        title: t("How many alignment features to detect. Raise it for low-texture scenes that fail to match."),
         value: opts.featureDensity,
         onChange: (v) => set("featureDensity", v),
-        options: FEATURE_DENSITY_OPTIONS
+        options: FEATURE_DENSITY_OPTIONS.map((o) => ({ ...o, label: t(o.label) }))
       })
     )
   ];
@@ -957,6 +1070,7 @@ function modeOptionFields(set, selCount) {
 function activate(_api) {
   api = _api;
   setReact(api.react);
+  setTranslation(api.i18n.t);
   mergeDialog = createMergeDialog({
     api,
     react: api.react,
@@ -988,7 +1102,7 @@ function activate(_api) {
   });
   api.registerGridMenuItem({
     id: `${ID}.merge`,
-    label: (ids) => `Merge ${ids.length} ${ids.length === 1 ? "photo" : "photos"}\u2026`,
+    label: (ids) => api.i18n.t("Merge {count} photos\u2026", { count: ids.length }),
     enabled: (ids) => ids.length >= 2,
     onClick: (ids) => mergeDialog?.openMergeDialog(ids)
   });
@@ -1100,6 +1214,7 @@ function activate(_api) {
 }
 function deactivate() {
   runNotice = null;
+  setTranslation(null);
   mergeDialog?.disposeMergeDialog();
   mergeDialog = null;
   runBusyListeners.clear();

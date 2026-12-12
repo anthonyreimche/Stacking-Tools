@@ -4,7 +4,8 @@
 import type { OutputFormat } from "./io.ts";
 import type { CatalogPhoto, ExifData, ExportProgress, RenderedPhoto } from "./safelight.ts";
 import type { StackInput } from "./pipeline.ts";
-import { type StackMode, MODE_NOUN } from "./naming.ts";
+import type { StackMode } from "./naming.ts";
+import { MODE_TEXT, say } from "./messages.ts";
 import { isExposureBracket } from "./util.ts";
 import type { FocusMethod } from "./focus.ts";
 import type { DeghostLevel, HdrMethod, ToneMapper } from "./hdr.ts";
@@ -101,7 +102,7 @@ export const MIN_FRAMES = 2;
 
 /** Human-readable, per-mode reason the current selection can't run, or null. */
 export function validateSelection(mode: StackMode, count: number): string | null {
-  if (count < MIN_FRAMES) return `Select at least ${MIN_FRAMES} photos for the ${MODE_NOUN[mode]}.`;
+  if (count < MIN_FRAMES) return say(MODE_TEXT[mode].tooFew, { count: MIN_FRAMES });
   return null;
 }
 
@@ -109,7 +110,7 @@ const NAMED_SKIPS = 3;
 
 function nameList(names: string[]): string {
   if (names.length <= NAMED_SKIPS) return names.join(", ");
-  return `${names.slice(0, NAMED_SKIPS).join(", ")} and ${names.length - NAMED_SKIPS} more`;
+  return say("{names} and {count} more", { names: names.slice(0, NAMED_SKIPS).join(", "), count: names.length - NAMED_SKIPS });
 }
 
 export interface RenderedSource {
@@ -138,12 +139,14 @@ export function summarizeRenders<R extends RenderedSource>(
   const usable = rendered.filter((r): r is R & { blob: Blob } => r.blob !== null);
   const have = new Set(usable.map((r) => r.photo.id));
   const skipped = selected.filter((p) => !have.has(p.id)).map((p) => p.filename);
-  const counts = `${usable.length} of ${selected.length}`;
   if (usable.length < MIN_FRAMES) {
     return {
       usable,
       skipped,
-      error: `Could not render enough of the selected photos to merge: ${counts} rendered, and a merge needs at least ${MIN_FRAMES}. Skipped: ${nameList(skipped)}.`,
+      error: say(
+        "Could not render enough of the selected photos to merge: {rendered} of {total} rendered, and a merge needs at least {min}. Skipped: {names}.",
+        { rendered: usable.length, total: selected.length, min: MIN_FRAMES, names: nameList(skipped) },
+      ),
       note: null,
     };
   }
@@ -151,7 +154,14 @@ export function summarizeRenders<R extends RenderedSource>(
     usable,
     skipped,
     error: null,
-    note: skipped.length > 0 ? `Using ${counts} photos; could not render ${nameList(skipped)}.` : null,
+    note:
+      skipped.length > 0
+        ? say("Using {rendered} of {total} photos; could not render {names}.", {
+            rendered: usable.length,
+            total: selected.length,
+            names: nameList(skipped),
+          })
+        : null,
   };
 }
 
@@ -343,9 +353,9 @@ export function preflightMemory(
     return {
       ok: false,
       estimatedBytes: minStripBytes,
-      reason:
-        `This panorama would be ~${Math.round(canvasW)} px wide — too wide to blend ` +
-        `even in strips. Lower the Working resolution or split the row.`,
+      reason: say("This panorama would be ~{width} px wide — too wide to blend even in strips. Lower the Working resolution or split the row.", {
+        width: Math.round(canvasW),
+      }),
     };
   }
 
@@ -361,11 +371,8 @@ export function preflightMemory(
   return {
     ok: false,
     estimatedBytes,
-    reason:
-      `This ${MODE_NOUN[mode]} needs ~${need} MB of processing memory — beyond the ` +
-      `engine's limit. ` +
-      (suggestion
-        ? `Set Working resolution to ${suggestion.label} (or lower) and try again.`
-        : `Select fewer photos or a lower Working resolution and try again.`),
+    reason: suggestion
+      ? say(MODE_TEXT[mode].tooBig, { size: need, preset: suggestion.label })
+      : say(MODE_TEXT[mode].tooBigAtAny, { size: need }),
   };
 }

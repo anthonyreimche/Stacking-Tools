@@ -21,7 +21,8 @@ import {
   validateSelection,
   type StackOptions,
 } from "./plan.ts";
-import { type StackMode, MODE_LABEL } from "./naming.ts";
+import type { StackMode } from "./naming.ts";
+import { MODE_TEXT, say, setTranslation, templates, type Translate } from "./messages.ts";
 import { OUTPUT_MIME, type OutputFormat } from "./io.ts";
 import { encodeTiffBlob } from "./tiff.ts";
 import { turnClockwise } from "./turn.ts";
@@ -101,13 +102,13 @@ function runInWorker(
       cleanup();
       if (m.type === "done") resolve(m);
       else if (m.type === "done-strips") {
-        onProgress(0.97, "Encoding output…");
+        onProgress(0.97, say("Encoding output…"));
         assembleStrips(strips, m.width, m.height, m.quarterTurn, opts).then(resolve, reject);
       } else reject(new Error(m.message));
     };
     const onError = (e: ErrorEvent) => {
       cleanup();
-      reject(new Error(e.message || "The processing worker failed to start."));
+      reject(new Error(e.message || say("The processing worker failed to start.")));
       recycleWorker();
     };
     const cleanup = () => {
@@ -121,6 +122,7 @@ function runInWorker(
       vendorUrl: api.assetUrl("dist/vendor/opencv.js"),
       inputs,
       opts,
+      messages: templates(api.i18n.t),
     };
     w.postMessage(msg);
   });
@@ -257,7 +259,7 @@ function noteResult(message: string, tone: "success" | "warning" | "error"): voi
 
 async function run(mode: StackMode, photos?: CatalogPhoto[]): Promise<void> {
   if (runBusy) {
-    api.ui.notify({ message: "Stacking Tools is already working on a merge.", tone: "error" });
+    api.ui.notify({ message: say("Stacking Tools is already working on a merge."), tone: "error" });
     return;
   }
 
@@ -272,17 +274,17 @@ async function run(mode: StackMode, photos?: CatalogPhoto[]): Promise<void> {
   }
 
   const opts = { ...readOptions(), mode };
-  const progress = (frac: number, msg: string) => noteProgress(`${MODE_LABEL[mode]} — ${msg}`, frac);
+  const progress = (frac: number, msg: string) => noteProgress(say("{mode} — {step}", { mode: say(MODE_TEXT[mode].name), step: msg }), frac);
 
   setRunBusy(true);
-  progress(0, "Preparing…");
+  progress(0, say("Preparing…"));
   try {
-    progress(0.005, "Rendering source photos…");
+    progress(0.005, say("Rendering source photos…"));
     const rendered = await renderSources(
       api.export,
       selected,
       opts.processingLongEdge,
-      (p) => progress(0.005 + 0.015 * (p.total ? p.done / p.total : 0), `Rendering ${p.done}/${p.total}`),
+      (p) => progress(0.005 + 0.015 * (p.total ? p.done / p.total : 0), say("Rendering {done}/{total}", { done: p.done, total: p.total })),
     );
     const { usable, error, note } = summarizeRenders(selected, rendered);
     if (error) throw new Error(error);
@@ -300,19 +302,19 @@ async function run(mode: StackMode, photos?: CatalogPhoto[]): Promise<void> {
       return runInWorker(inputs, opts, progress);
     });
     const added = await addStackedPhoto(api, sourcePhotos, result, mode);
-    if (!added.ok) throw new Error(added.reason ?? "Failed to save the result.");
+    if (!added.ok) throw new Error(added.reason ?? say("Failed to save the result."));
 
     // Select the new photo so it's easy to find.
     if (added.id) {
       cat().getState().select(added.id);
       cat().getState().setActivePhoto(added.id);
     }
-    const saved = `${MODE_LABEL[mode]} saved as ${added.filename}.`;
+    const saved = say(MODE_TEXT[mode].saved, { filename: added.filename ?? "" });
     if (note) noteResult(`${saved} ${note}`, "warning");
     else noteResult(saved, "success");
   } catch (e) {
     const msg = (e as Error)?.message ?? String(e);
-    noteResult(`${MODE_LABEL[mode]} failed: ${msg}`, "error");
+    noteResult(say(MODE_TEXT[mode].failed, { reason: msg }), "error");
     recycleWorker(); // a failed run may leave the wasm heap wedged
   } finally {
     setRunBusy(false);
@@ -339,11 +341,12 @@ function selectionPhotos(photos: CatalogPhoto[], selectedIds: Set<string>): Cata
 }
 
 function SelectionStrip({ photos }: { photos: CatalogPhoto[] }): ReactElement {
+  const t = api.i18n.useT();
   const shown = photos.slice(0, STRIP_MAX);
   const extra = photos.length - shown.length;
   return h(
     "div",
-    { style: S.strip, title: "Merged in filename order" },
+    { style: S.strip, title: t("Merged in filename order") },
     ...shown.map((p) =>
       h(
         "div",
@@ -353,7 +356,7 @@ function SelectionStrip({ photos }: { photos: CatalogPhoto[] }): ReactElement {
           : null,
       ),
     ),
-    extra > 0 ? h("div", { style: S.thumbMore, title: `${extra} more` }, h(api.ui.Badge, null, `+${extra}`)) : null,
+    extra > 0 ? h("div", { style: S.thumbMore, title: t("{count} more", { count: extra }) }, h(api.ui.Badge, null, `+${extra}`)) : null,
   );
 }
 
@@ -368,10 +371,10 @@ const FEATURE_DENSITY_OPTIONS = [
 /** Per-mode option fields, rendered inside the merge dialogue. `set` persists
  *  the option and re-previews. Explanations ride as hover tooltips — visible
  *  hint text made the dialogue a wall of words. */
-function modeOptionFields(set: (k: string, v: unknown) => void, selCount: number): ReactNode[] {
+function modeOptionFields(set: (k: string, v: unknown) => void, selCount: number, t: Translate): ReactNode[] {
   const { SegmentedControl, Select, Toggle, Field } = api.ui;
   const field = (key: string, label: string, control: ReactNode, title?: string): ReactElement =>
-    h(Field, { key, label, title }, control);
+    h(Field, { key, label: t(label), title: title === undefined ? undefined : t(title) }, control);
   const opts = readOptions();
   const mode = opts.mode;
   if (mode === "focus")
@@ -384,8 +387,8 @@ function modeOptionFields(set: (k: string, v: unknown) => void, selCount: number
           value: opts.focusMethod, size: "sm",
           onChange: (v: string) => set("focusMethod", v),
           options: [
-            { value: "detail", label: "Detail", title: "Max-contrast pyramid fusion — sharpest, most detail" },
-            { value: "smooth", label: "Smooth", title: "Contrast-weighted average — calmer on noise" },
+            { value: "detail", label: t("Detail"), title: t("Max-contrast pyramid fusion — sharpest, most detail") },
+            { value: "smooth", label: t("Smooth"), title: t("Contrast-weighted average — calmer on noise") },
           ],
         })),
     ];
@@ -399,10 +402,10 @@ function modeOptionFields(set: (k: string, v: unknown) => void, selCount: number
           value: opts.hdrDeghost, size: "sm",
           onChange: (v: string) => set("hdrDeghost", v),
           options: [
-            { value: "off", label: "Off", title: "No deghosting" },
-            { value: "low", label: "Low", title: DEGHOST_TIP },
-            { value: "medium", label: "Med", title: DEGHOST_TIP },
-            { value: "high", label: "High", title: DEGHOST_TIP },
+            { value: "off", label: t("Off"), title: t("No deghosting") },
+            { value: "low", label: t("Low"), title: t(DEGHOST_TIP) },
+            { value: "medium", label: t("Med"), title: t(DEGHOST_TIP) },
+            { value: "high", label: t("High"), title: t(DEGHOST_TIP) },
           ],
         })),
       field("hm", "Method",
@@ -410,8 +413,12 @@ function modeOptionFields(set: (k: string, v: unknown) => void, selCount: number
           value: opts.hdrMethod, size: "sm",
           onChange: (v: string) => set("hdrMethod", v),
           options: [
-            { value: "fusion", label: "Exposure fusion", title: "Mertens fusion — ready to use, no tone mapping (recommended)" },
-            { value: "radiance", label: "Radiance", title: "Debevec radiance map + tone mapping — needs a bracket of EXIF shutter speeds; equal speeds fuse instead" },
+            { value: "fusion", label: t("Exposure fusion"), title: t("Mertens fusion — ready to use, no tone mapping (recommended)") },
+            {
+              value: "radiance",
+              label: t("Radiance"),
+              title: t("Debevec radiance map + tone mapping — needs a bracket of EXIF shutter speeds; equal speeds fuse instead"),
+            },
           ],
         })),
       opts.hdrMethod === "radiance"
@@ -420,9 +427,9 @@ function modeOptionFields(set: (k: string, v: unknown) => void, selCount: number
               value: opts.hdrTonemap,
               onChange: (v: string) => set("hdrTonemap", v),
               options: [
-                { value: "reinhard", label: "Photographic (natural)" },
-                { value: "drago", label: "Drago (logarithmic)" },
-                { value: "mantiuk", label: "Mantiuk (contrast)" },
+                { value: "reinhard", label: t("Photographic (natural)") },
+                { value: "drago", label: t("Drago (logarithmic)") },
+                { value: "mantiuk", label: t("Mantiuk (contrast)") },
               ],
             }))
         : null,
@@ -433,13 +440,13 @@ function modeOptionFields(set: (k: string, v: unknown) => void, selCount: number
   return [
     field("pp", "Projection",
       h(Select, {
-        title: "Cylindrical for a swept row of shots; planar keeps straight lines straight for 2-frame architectural pairs.",
+        title: t("Cylindrical for a swept row of shots; planar keeps straight lines straight for 2-frame architectural pairs."),
         value: opts.panoProjection,
         onChange: (v: string) => set("panoProjection", v),
         options: [
-          { value: "auto", label: "Auto (cylindrical for 3+ frames)" },
-          { value: "cylindrical", label: "Cylindrical" },
-          { value: "planar", label: "Planar" },
+          { value: "auto", label: t("Auto (cylindrical for 3+ frames)") },
+          { value: "cylindrical", label: t("Cylindrical") },
+          { value: "planar", label: t("Planar") },
         ],
       })),
     field("ps", "Straighten horizon",
@@ -454,17 +461,17 @@ function modeOptionFields(set: (k: string, v: unknown) => void, selCount: number
             value: opts.panoBlend, size: "sm",
             onChange: (v: string) => set("panoBlend", v),
             options: [
-              { value: "multiband", label: "Multi-band", title: "Seamless multi-resolution blend (recommended)" },
-              { value: "feather", label: "Feather", title: "Faster distance-weighted blend" },
+              { value: "multiband", label: t("Multi-band"), title: t("Seamless multi-resolution blend (recommended)") },
+              { value: "feather", label: t("Feather"), title: t("Faster distance-weighted blend") },
             ],
           }))
       : null,
     field("pf", "Feature matching",
       h(Select, {
-        title: "How many alignment features to detect. Raise it for low-texture scenes that fail to match.",
+        title: t("How many alignment features to detect. Raise it for low-texture scenes that fail to match."),
         value: opts.featureDensity,
         onChange: (v: string) => set("featureDensity", v),
-        options: FEATURE_DENSITY_OPTIONS,
+        options: FEATURE_DENSITY_OPTIONS.map((o) => ({ ...o, label: t(o.label) })),
       })),
   ];
 }
@@ -473,6 +480,7 @@ function modeOptionFields(set: (k: string, v: unknown) => void, selCount: number
 export function activate(_api: SafelightAPI): void {
   api = _api;
   setReact(api.react);
+  setTranslation(api.i18n.t);
 
   // The whole UI is the merge preview window, entered from the grid context
   // menu or the keybinding. Progress and results surface in a notice, so no
@@ -509,7 +517,7 @@ export function activate(_api: SafelightAPI): void {
   });
   api.registerGridMenuItem({
     id: `${ID}.merge`,
-    label: (ids) => `Merge ${ids.length} ${ids.length === 1 ? "photo" : "photos"}…`,
+    label: (ids) => api.i18n.t("Merge {count} photos…", { count: ids.length }),
     enabled: (ids) => ids.length >= 2,
     onClick: (ids) => mergeDialog?.openMergeDialog(ids),
   });
@@ -624,6 +632,7 @@ export function activate(_api: SafelightAPI): void {
 
 export function deactivate(): void {
   runNotice = null;
+  setTranslation(null);
   mergeDialog?.disposeMergeDialog();
   mergeDialog = null;
   runBusyListeners.clear();

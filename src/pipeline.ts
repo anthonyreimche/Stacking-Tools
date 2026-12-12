@@ -32,6 +32,7 @@ import {
 import { type StackMode, naturalCompare } from "./naming.ts";
 import { exposureFromExif, clamp, tick } from "./util.ts";
 import { freeAll } from "./mem.ts";
+import { say } from "./messages.ts";
 
 /** One source frame, reduced to what the algorithms need — postMessage-safe. */
 export interface StackInput {
@@ -129,7 +130,7 @@ async function decodeFrames(
     frames.push(
       await decodeOne(cv, inputs[i], cap, matchTo?.cols ?? 0, matchTo?.rows ?? 0),
     );
-    onProgress(0.02 + 0.1 * ((i + 1) / inputs.length), `Decoding ${i + 1}/${inputs.length}`);
+    onProgress(0.02 + 0.1 * ((i + 1) / inputs.length), say("Decoding {done}/{total}", { done: i + 1, total: inputs.length }));
     await tick();
   }
   return frames;
@@ -191,7 +192,7 @@ export async function runStack(
       emitStrip: io.emitStrip,
       onProgress: stageProgress,
     });
-    onProgress(1, "Done");
+    onProgress(1, say("Done"));
     return { kind: "strips", width: canvasW, height: canvasH, quarterTurn };
   }
 
@@ -217,7 +218,7 @@ export async function runStack(
       onProgress: stageProgress,
     });
   } else {
-    onProgress(0.02, "Decoding sources…");
+    onProgress(0.02, say("Decoding sources…"));
     const frames = await decodeFrames(cv, ordered, opts.mode, opts.processingLongEdge, onProgress);
     try {
       if (opts.mode === "hdr") {
@@ -256,7 +257,7 @@ export async function runStack(
     }
   }
 
-  onProgress(0.92, "Encoding output…");
+  onProgress(0.92, say("Encoding output…"));
   await tick();
   const width = hero.cols;
   const height = hero.rows;
@@ -264,6 +265,6 @@ export async function runStack(
   const thumbnail = await makeThumbnailBlob(cv, hero);
   hero.delete();
 
-  onProgress(1, "Done");
+  onProgress(1, say("Done"));
   return { blob, width, height, format: opts.output, thumbnail };
 }

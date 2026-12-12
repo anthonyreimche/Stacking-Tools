@@ -27,7 +27,8 @@ import {
   PROCESSING_PRESETS,
   type StackOptions,
 } from "./plan.ts";
-import { type StackMode, MODE_NOUN } from "./naming.ts";
+import type { StackMode } from "./naming.ts";
+import { MODE_TEXT, say, type Translate } from "./messages.ts";
 import { h } from "./h.ts";
 
 type CSS = { [k: string]: string | number };
@@ -54,8 +55,8 @@ export interface MergeDialogContext {
   onRunBusyChange(listener: () => void): () => void;
   /** Selection thumbnail strip. */
   SelectionStrip: (props: { photos: CatalogPhoto[] }) => ReactElement;
-  /** Per-mode option fields. */
-  renderModeOptions(set: (k: string, v: unknown) => void, selCount: number): ReactNode[];
+  /** Per-mode option fields, in the language `t` speaks. */
+  renderModeOptions(set: (k: string, v: unknown) => void, selCount: number, t: Translate): ReactNode[];
 }
 
 interface DialogState {
@@ -138,7 +139,7 @@ export function createMergeDialog(ctx: MergeDialogContext): MergeDialogHandle {
       PREVIEW_SOURCE_EDGE,
       (p) => {
         if (ticket === seq)
-          store.getState().patch({ previewMsg: `Rendering sources ${p.done}/${p.total}…` });
+          store.getState().patch({ previewMsg: say("Rendering sources {done}/{total}…", { done: p.done, total: p.total }) });
       },
     );
     const { usable, error, note } = summarizeRenders(photos, rendered);
@@ -152,7 +153,7 @@ export function createMergeDialog(ctx: MergeDialogContext): MergeDialogHandle {
   async function computePreview(): Promise<void> {
     const ticket = ++seq;
     const { photos, patch } = store.getState();
-    patch({ previewBusy: true, previewError: null, previewMsg: "Preparing preview…", previewFrac: 0 });
+    patch({ previewBusy: true, previewError: null, previewMsg: say("Preparing preview…"), previewFrac: 0 });
     try {
       const inputs = await ensureSources(photos, ticket);
       if (ticket !== seq || !store.getState().open) return;
@@ -220,6 +221,7 @@ export function createMergeDialog(ctx: MergeDialogContext): MergeDialogHandle {
   // down interactive popovers (a dropdown would close the moment it opened).
   function PreviewOverlay() {
     const { ProgressBar, Text } = api.ui;
+    const t = api.i18n.useT();
     const busy = store((s) => s.previewBusy);
     const msg = store((s) => s.previewMsg);
     const frac = store((s) => s.previewFrac);
@@ -229,7 +231,7 @@ export function createMergeDialog(ctx: MergeDialogContext): MergeDialogHandle {
         "div",
         { style: S.previewOverlay },
         h("div", { style: S.overlayBar }, h(ProgressBar, { value: frac })),
-        h("div", { style: S.overlayMsg }, h(Text, { role: "status" }, msg || "Computing preview…")),
+        h("div", { style: S.overlayMsg }, h(Text, { role: "status" }, msg || t("Computing preview…"))),
       );
     if (error)
       return h(
@@ -242,14 +244,16 @@ export function createMergeDialog(ctx: MergeDialogContext): MergeDialogHandle {
 
   function PreviewImage() {
     const url = store((s) => s.previewUrl);
+    const t = api.i18n.useT();
     return url
-      ? h("img", { src: url, style: S.previewImg, alt: "Merge preview", draggable: false })
+      ? h("img", { src: url, style: S.previewImg, alt: t("Merge preview"), draggable: false })
       : null;
   }
 
   function MergeWindowContent() {
     const { Button, SegmentedControl, Select, Field, Section, Callout, Stack } = api.ui;
     const { useState, useEffect } = React;
+    const t = api.i18n.useT();
     const photos = store((s) => s.photos);
     const sourceNote = store((s) => s.sourceNote);
     const previewError = store((s) => s.previewError);
@@ -267,7 +271,7 @@ export function createMergeDialog(ctx: MergeDialogContext): MergeDialogHandle {
     const opts = ctx.readOptions();
     const mode = opts.mode;
     const count = photos.length;
-    const run = `Run the full-resolution ${MODE_NOUN[mode]}`;
+    const run = t(MODE_TEXT[mode].run);
 
     const merge = () => {
       close();
@@ -285,53 +289,53 @@ export function createMergeDialog(ctx: MergeDialogContext): MergeDialogHandle {
           "div",
           { style: S.sideScroll },
           h(Stack, { gap: 10 },
-            h(Section, { title: `${count} photos` }, h(ctx.SelectionStrip, { photos })),
+            h(Section, { title: t("{count} photos", { count }) }, h(ctx.SelectionStrip, { photos })),
             sourceNote ? h(Callout, { tone: "warning" }, sourceNote) : null,
             h(SegmentedControl, {
               value: mode,
               onChange: (v: string) => setAndPreview("mode", v),
               options: [
-                { value: "focus", label: "Focus" },
+                { value: "focus", label: t("Focus") },
                 { value: "hdr", label: "HDR" },
-                { value: "pano", label: "Panorama" },
+                { value: "pano", label: t("Panorama") },
               ],
             }),
-            h(Section, { title: "Options" }, ...ctx.renderModeOptions(setAndPreview, count)),
-            h(Section, { title: "Output" },
-              h(Field, { label: "Format" },
+            h(Section, { title: t("Options") }, ...ctx.renderModeOptions(setAndPreview, count, t)),
+            h(Section, { title: t("Output") },
+              h(Field, { label: t("Format") },
                 h(Select, {
                   value: opts.output,
                   onChange: (v: string) => ctx.setOption("output", v), // output format doesn't change the preview
                   options: [
-                    { value: "tiff16", label: "16-bit TIFF (best quality)" },
-                    { value: "png", label: "PNG (8-bit lossless)" },
-                    { value: "jpeg", label: "JPEG (smallest)" },
+                    { value: "tiff16", label: t("16-bit TIFF (best quality)") },
+                    { value: "png", label: t("PNG (8-bit lossless)") },
+                    { value: "jpeg", label: t("JPEG (smallest)") },
                   ],
                 })),
-              h(Field, { label: "Working resolution" },
+              h(Field, { label: t("Working resolution") },
                 h(Select, {
-                  title: "The size the full merge runs at — the preview always runs small and fast.",
+                  title: t("The size the full merge runs at — the preview always runs small and fast."),
                   value: PROCESSING_PRESETS.find((p) => p.longEdge === opts.processingLongEdge)?.value ?? "4000",
                   onChange: (v: string) => ctx.setOption("processing", v),
-                  options: PROCESSING_PRESETS.map((p) => ({ value: p.value, label: p.label })),
+                  options: PROCESSING_PRESETS.map((p) => ({ value: p.value, label: t(p.label) })),
                 })),
             ),
             runBusy
-              ? h(Callout, { tone: "info", role: "status" }, "Another merge is still running — Merge is available when it finishes.")
+              ? h(Callout, { tone: "info", role: "status" }, t("Another merge is still running — Merge is available when it finishes."))
               : null,
           ),
         ),
         h(
           "div",
           { style: S.footer },
-          h(Button, { full: true, onClick: close }, "Cancel"),
+          h(Button, { full: true, onClick: close }, t("Cancel")),
           h(Button, {
             variant: "primary",
             full: true,
             disabled: runBusy,
             onClick: merge,
-            title: previewError ? `${run} — it uses more resolution and can succeed where the preview failed` : run,
-          }, "Merge"),
+            title: previewError ? t(MODE_TEXT[mode].runAfterFailure) : run,
+          }, t("Merge")),
         ),
       ),
     );

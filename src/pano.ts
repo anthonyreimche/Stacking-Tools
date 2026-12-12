@@ -33,6 +33,7 @@ import { largestInteriorRect } from "./rect.ts";
 import { seamMasks, blurRenormMasks } from "./pano-cyl.ts";
 import { bytesPerPixel, to8BitProxy, toFloat255 } from "./depth.ts";
 import { panoCanvasBytesPerPx } from "./plan.ts";
+import { say } from "./messages.ts";
 
 export type PanoBlend = "multiband" | "feather";
 
@@ -261,9 +262,9 @@ export async function stitchPanorama(
   opts: PanoOptions,
 ): Promise<Mat> {
   const n = frames.length;
-  if (n < 2) throw new Error("Panorama stitching needs at least 2 photos.");
+  if (n < 2) throw new Error(say("Panorama stitching needs at least 2 photos."));
 
-  opts.onProgress?.(0.15, "Detecting overlaps…");
+  opts.onProgress?.(0.15, say("Detecting overlaps…"));
   // Local-contrast normalized greys keep the corner supply steady across an
   // auto-exposure sweep (see normalizeForFeatures).
   const grays = frames.map((f) => {
@@ -283,14 +284,16 @@ export async function stitchPanorama(
       if (!homo || homo.inliers < 20) {
         if (homo) homo.H.delete();
         throw new Error(
-          `Couldn't find enough overlap between image ${i + 1} and ${i + 2}. ` +
-            `Ensure the photos are in order and overlap by ~30%.`,
+          say("Couldn't find enough overlap between image {first} and {second}. Ensure the photos are in order and overlap by ~30%.", {
+            first: i + 1,
+            second: i + 2,
+          }),
         );
       }
       const next = matmul3(cv, cumulative[i], homo.H); // maps (i+1) → 0
       homo.H.delete();
       cumulative.push(next);
-      opts.onProgress?.(0.15 + 0.15 * ((i + 1) / (n - 1)), `Matching ${i + 1}/${n - 1}`);
+      opts.onProgress?.(0.15 + 0.15 * ((i + 1) / (n - 1)), say("Matching {done}/{total}", { done: i + 1, total: n - 1 }));
       await tick();
     }
   } finally {
@@ -316,13 +319,15 @@ export async function stitchPanorama(
   const canvasH = Math.ceil(maxY - minY);
   if (!isFinite(canvasW) || !isFinite(canvasH) || canvasW < 1 || canvasH < 1) {
     freeAll(...href);
-    throw new Error("Stitch failed: degenerate alignment produced an invalid canvas.");
+    throw new Error(say("Stitch failed: degenerate alignment produced an invalid canvas."));
   }
   if ((canvasW * canvasH) / 1e6 > opts.maxCanvasMP) {
     freeAll(...href);
     throw new Error(
-      `Panorama canvas would be ${(canvasW * canvasH / 1e6).toFixed(0)} MP ` +
-        `(limit ${opts.maxCanvasMP} MP). Lower the processing size or select fewer frames.`,
+      say("Panorama canvas would be {size} MP (limit {limit} MP). Lower the processing size or select fewer frames.", {
+        size: (canvasW * canvasH / 1e6).toFixed(0),
+        limit: opts.maxCanvasMP,
+      }),
     );
   }
   if (opts.memoryBudget) {
@@ -333,10 +338,9 @@ export async function stitchPanorama(
       freeAll(...href);
       const mp = (canvasPx / 1e6).toFixed(0);
       throw new Error(
-        `After alignment the panorama canvas is ${mp} MP — too large to blend in memory. ` +
-          (opts.blend === "multiband"
-            ? `Try the Feather blend, or a lower Working resolution.`
-            : `Lower the Working resolution and try again.`),
+        opts.blend === "multiband"
+          ? say("After alignment the panorama canvas is {size} MP — too large to blend in memory. Try the Feather blend, or a lower Working resolution.", { size: mp })
+          : say("After alignment the panorama canvas is {size} MP — too large to blend in memory. Lower the Working resolution and try again.", { size: mp }),
       );
     }
   }
@@ -439,14 +443,14 @@ export async function stitchPanorama(
     }
     freeAll(warped, weight);
     if (coarseW !== weight) coarseW.delete();
-    opts.onProgress?.(0.35 + 0.5 * ((j + 1) / n), `Blending ${j + 1}/${n}`);
+    opts.onProgress?.(0.35 + 0.5 * ((j + 1) / n), say("Blending {done}/{total}", { done: j + 1, total: n }));
     await tick();
   }
   if (seamWeights) freeAll(...seamWeights);
   if (seamCoarseW) freeAll(...seamCoarseW);
   freeAll(...warpMats);
 
-  opts.onProgress?.(0.9, "Collapsing blend…");
+  opts.onProgress?.(0.9, say("Collapsing blend…"));
   await tick();
 
   let blended: Mat;

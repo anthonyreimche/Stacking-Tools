@@ -12,7 +12,7 @@
 // them to 8 bits) and resampled to working size before they enter the heap.
 //
 // Protocol (all structured-clone-safe):
-//   in : { type: "run", vendorUrl, inputs: StackInput[], opts: StackOptions }
+//   in : { type: "run", vendorUrl, inputs: StackInput[], opts: StackOptions, messages }
 //   out: { type: "progress", frac, msg }
 //      | { type: "done", blob, thumbnail, width, height, format }
 //      | { type: "error", message }
@@ -23,6 +23,7 @@ import { runStack, type StackInput, type PipelineIO } from "./pipeline.ts";
 import type { StackOptions } from "./plan.ts";
 import { decodeSourceRegion } from "./io.ts";
 import { to8BitProxy } from "./depth.ts";
+import { say, setTemplates } from "./messages.ts";
 
 // Worker globals (tsconfig uses the DOM lib; declare the worker-only surface).
 declare function importScripts(...urls: string[]): void;
@@ -45,6 +46,8 @@ export interface RunMessage {
   vendorUrl: string;
   inputs: StackInput[];
   opts: StackOptions;
+  /** The worker's messages in the language in use, placeholders left in. */
+  messages: Record<string, string>;
 }
 
 let cvPromise: Promise<CV> | null = null;
@@ -94,10 +97,6 @@ function ensureCV(vendorUrl: string): Promise<CV> {
 /** Turn whatever OpenCV threw into a human-readable message. cv::Exception
  *  arrives in JS as a NUMBER (a wasm heap pointer) — cv.exceptionFromPtr
  *  translates it. Allocation failures come as abort/OOM RuntimeErrors. */
-const OOM_HINT =
-  "Ran out of processing memory. Lower the Working resolution in the " +
-  "Stacking panel (Output section) and try again.";
-
 function describeError(err: unknown): string {
   let msg: string;
   if (typeof err === "number") {
@@ -118,7 +117,7 @@ function describeError(err: unknown): string {
   // Allocator-level failures only — pipeline errors (preflight, canvas check)
   // carry their own, more specific advice and must pass through untouched.
   if (/insufficient memory|outofmemory|failed to allocate|cannot enlarge memory|out of memory|aborted/i.test(msg))
-    return OOM_HINT;
+    return say("Ran out of processing memory. Lower the Working resolution in the Stacking panel (Output section) and try again.");
   return msg;
 }
 
@@ -153,10 +152,11 @@ function makeIO(cv: CV): PipelineIO {
 self.onmessage = async (e: MessageEvent) => {
   const m = e.data as RunMessage;
   if (!m || m.type !== "run") return;
+  setTemplates(m.messages);
   const progress = (frac: number, msg: string) =>
     postMessage({ type: "progress", frac, msg });
   try {
-    if (!cvPromise) progress(0, "Loading image engine (first run)…");
+    if (!cvPromise) progress(0, say("Loading image engine (first run)…"));
     const cv = await ensureCV(m.vendorUrl);
     const result = await runStack(cv, m.inputs, m.opts, progress, makeIO(cv));
     if ("kind" in result) {

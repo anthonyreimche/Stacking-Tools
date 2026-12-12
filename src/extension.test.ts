@@ -9,6 +9,8 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { readFileSync } from "node:fs";
 import { build } from "esbuild";
+import { readdirSync } from "node:fs";
+import { MESSAGES, say, setTemplates, setTranslation } from "./messages.ts";
 import { shutterSeconds } from "./test-support/shutter-seconds.ts";
 
 interface Element {
@@ -26,13 +28,33 @@ interface Notice {
 interface SettingsField {
   key: string;
   label: string;
+  hint?: string;
   options?: { value: string; label: string }[];
 }
 
 interface Registered {
   windows: { id: string; title: string; component: () => Element | null; maximizable?: boolean }[];
   menus: { label: (ids: string[]) => string; onClick: (ids: string[]) => void }[];
-  settings: { fields: SettingsField[] }[];
+  settings: { title?: string; fields: SettingsField[] }[];
+  keybindings: { label: string }[];
+}
+
+/** A locale file's message: text, or plural forms picked by `count`. */
+type Message = string | Readonly<{ other: string } & Partial<Record<string, string>>>;
+
+const LOCALES = fileURLToPath(new URL("../locales/", import.meta.url));
+const locale = (code: string): Record<string, Message> => JSON.parse(readFileSync(`${LOCALES}${code}.json`, "utf8"));
+
+/** Fills `{name}` placeholders and picks a plural form the way core does. */
+function format(message: Message, values: Readonly<Record<string, string | number>> | undefined, language: string): string {
+  const count = values?.count;
+  const text =
+    typeof message === "string"
+      ? message
+      : typeof count === "number"
+        ? (message[`=${count}`] ?? message[new Intl.PluralRules(language).select(count)] ?? message.other)
+        : message.other;
+  return text.replace(/\{(\w+)\}/g, (token, name: string) => (values?.[name] === undefined ? token : String(values[name])));
 }
 
 interface Extension {
@@ -70,6 +92,7 @@ interface PostedRun {
   type: string;
   vendorUrl?: string;
   opts?: { processingLongEdge: number };
+  messages?: Record<string, string>;
 }
 
 /** A worker that answers each run with a progress note, then an error, or a
@@ -113,8 +136,21 @@ class FakeWorker {
  *  renders the extension's own components. */
 const KIT = new Map<unknown, string>();
 
-function fakeHost(exif: Record<string, Record<string, unknown>> = {}, ids = ["b", "a"], unrenderable: string[] = []) {
-  const registered: Registered = { windows: [], menus: [], settings: [] };
+/** `messages` is the locale file of `language`; a key it lacks falls back to
+ *  en.json, then to the key. */
+function fakeHost(
+  exif: Record<string, Record<string, unknown>> = {},
+  ids = ["b", "a"],
+  unrenderable: string[] = [],
+  { language = "en", messages = {} }: { language?: string; messages?: Readonly<Record<string, Message>> } = {},
+) {
+  const registered: Registered = { windows: [], menus: [], settings: [], keybindings: [] };
+  const english = locale("en");
+  const asked = new Set<string>();
+  const t = (key: string, values?: Readonly<Record<string, string | number>>): string => {
+    asked.add(key);
+    return format(messages[key] ?? english[key] ?? key, values, language);
+  };
   const openWindows = new Set<string>();
   const notices: Notice[] = [];
   const cleanups: (() => void)[] = [];
@@ -138,6 +174,7 @@ function fakeHost(exif: Record<string, Record<string, unknown>> = {}, ids = ["b"
   const api = {
     react,
     assetUrl: ASSET,
+    i18n: { t, useT: () => t, language: () => language, useLanguage: () => language, onChange: () => () => undefined },
     stores: {
       create: createStore,
       useCatalogStore: createStore(() => ({ photos, selectedIds: new Set<string>(), select: () => undefined, setActivePhoto: () => undefined })),
@@ -179,10 +216,10 @@ function fakeHost(exif: Record<string, Record<string, unknown>> = {}, ids = ["b"
     },
     registerWindow: (c: Registered["windows"][number]) => void registered.windows.push(c),
     registerGridMenuItem: (c: Registered["menus"][number]) => void registered.menus.push(c),
-    registerKeybinding: () => undefined,
+    registerKeybinding: (c: Registered["keybindings"][number]) => void registered.keybindings.push(c),
     registerSettings: (c: Registered["settings"][number]) => void registered.settings.push(c),
   };
-  return { api, registered, notices, cleanups, settings, openWindows, rerenders: () => rerenders };
+  return { api, registered, notices, cleanups, settings, openWindows, asked, rerenders: () => rerenders };
 }
 
 /** Render the extension's own components in `el`, leaving kit elements as
@@ -557,4 +594,140 @@ test("the busy line and the disabled Merge clear as soon as the other merge ends
   assert.equal(textHolder(el, "Another merge is still running"), null);
   assert.equal(find(el, "Merge")!.props?.disabled, false);
   ext.deactivate();
+});
+
+// ── Languages (Safelight 3.2.11) ─────────────────────────────────────────────
+// The text is keyed by the English. The window reads it through api.i18n; what
+// the extension registers (the window's title, the grid menu item, the
+// shortcut, Preferences ▸ Stacking Tools) Safelight translates under the same
+// keys; notices, progress and a merge's errors go through messages.ts, whose
+// list each run brings to the worker. Every locale file translates every key
+// it shows; en.json holds only the English plural forms. A number with its unit
+// ("4000 px") reads the same in every language, so no file lists it.
+
+const manifest = JSON.parse(readFileSync(new URL("../safelight.json", import.meta.url), "utf8")) as {
+  name: string;
+  minAppVersion: string;
+  languages: { available: string[] };
+};
+const NUMBER_WITH_UNIT = /^\d+ px$/;
+const forms = (message: Message): string[] =>
+  typeof message === "string" ? [message] : Object.values(message).filter((form): form is string => form !== undefined);
+const placeholders = (text: string) => [...text.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
+
+/** The extension's own source files, by name. */
+function sources(): Map<string, string> {
+  const dir = fileURLToPath(new URL(".", import.meta.url));
+  const files = readdirSync(dir).filter((f) => /\.tsx?$/.test(f) && !/\.test\.ts$|\.d\.ts$/.test(f));
+  return new Map(files.map((f) => [f, readFileSync(`${dir}${f}`, "utf8")]));
+}
+
+/** Every key the extension shows: what it registers, the window in each mode
+ *  and state, the text its components ask for by name, and messages.ts. */
+async function shownKeys(): Promise<Set<string>> {
+  const keys = new Set<string>([manifest.name, ...MESSAGES]);
+  for (const code of sources().values()) for (const m of code.matchAll(/\bt\(\s*"((?:[^"\\]|\\.)*)"/g)) keys.add(JSON.parse(`"${m[1]}"`));
+
+  const ids = Array.from({ length: 14 }, (_, i) => `p${i}`);
+  const host = fakeHost({}, ids);
+  ext.activate(host.api);
+  for (const w of host.registered.windows) keys.add(w.title);
+  for (const k of host.registered.keybindings) keys.add(k.label);
+  for (const s of host.registered.settings) {
+    if (s.title) keys.add(s.title);
+    for (const f of s.fields) {
+      keys.add(f.label);
+      if (f.hint) keys.add(f.hint);
+      for (const o of f.options ?? []) keys.add(o.label);
+    }
+  }
+  host.registered.menus[0].label(["p0"]);
+  host.registered.menus[0].onClick(ids);
+  const views: [string, string][][] = [
+    [["mode", "focus"]],
+    [["mode", "hdr"], ["hdrMethod", "radiance"]],
+    [["mode", "pano"], ["panoProjection", "planar"]],
+  ];
+  for (const view of views) {
+    for (const [key, value] of view) host.settings.set(key, value);
+    dialog(host);
+  }
+  await turns(10);
+  dialog(host);
+  for (const k of host.asked) keys.add(k);
+  ext.deactivate();
+  return new Set([...keys].filter((k) => !NUMBER_WITH_UNIT.test(k)));
+}
+
+test("the manifest declares the languages it ships, and needs the Safelight that reads them", () => {
+  const files = readdirSync(LOCALES).map((f) => f.replace(/\.json$/, "")).sort();
+  assert.deepEqual([...manifest.languages.available].sort(), files);
+  assert.equal(manifest.minAppVersion, "3.2.11");
+});
+
+test("every locale file translates every key the extension shows, with the same placeholders", async () => {
+  const keys = [...(await shownKeys())].sort();
+  for (const code of manifest.languages.available.filter((c) => c !== "en")) {
+    const table = locale(code);
+    assert.deepEqual(keys.filter((k) => !(k in table)), [], `${code} is missing`);
+    assert.deepEqual(Object.keys(table).filter((k) => !keys.includes(k)), [], `${code} has unused`);
+    for (const k of keys) for (const form of forms(table[k])) assert.deepEqual(placeholders(form), placeholders(k), `${code} ${k}`);
+  }
+});
+
+test("English has only the plural forms of keys the extension shows", async () => {
+  const keys = await shownKeys();
+  for (const [k, message] of Object.entries(locale("en"))) {
+    assert.ok(keys.has(k), k);
+    assert.equal(typeof message, "object", k);
+    for (const form of forms(message)) assert.deepEqual(placeholders(form), placeholders(k), k);
+  }
+});
+
+test("every message the extension says outside its components is in messages.ts's list, which runs bring to the worker", () => {
+  const listed = new Set(MESSAGES);
+  for (const [file, code] of sources()) {
+    for (const m of code.matchAll(/(?<!function )\bsay\(\s*("(?:[^"\\]|\\.)*"|[^,)\s]+)/g)) {
+      const arg = m[1].trim();
+      if (/^MODE_TEXT\[\w+\]\.\w+$/.test(arg)) continue;
+      assert.ok(arg.startsWith('"'), `${file}: say(${arg}) needs a key from messages.ts, written out`);
+      assert.ok(listed.has(JSON.parse(arg)), `${file}: ${arg} is not in MESSAGES`);
+    }
+  }
+});
+
+test("the window, its notices and the worker's messages follow the language in use", async () => {
+  const fr = locale("fr");
+  FakeWorker.made = [];
+  const host = fakeHost({}, ["b", "a"], [], { language: "fr", messages: fr });
+  ext.activate(host.api);
+  assert.equal(host.registered.menus[0].label(["a"]), "Fusionner 1 photo…");
+  host.registered.menus[0].onClick(["a", "b"]);
+  const el = dialog(host);
+  assert.ok(find(el, String(fr.Cancel)) && find(el, String(fr.Merge)));
+  assert.equal(find(el, "Cancel"), null);
+  assert.ok(findBy(el, (e) => e.type === "Section" && e.props?.title === "2 photos"));
+  assert.ok(fieldControl(el, String(fr["Auto-align frames"])));
+  await turns(10);
+  assert.equal(FakeWorker.made[0].posted[0].messages?.["Decoding sources…"], fr["Decoding sources…"]);
+
+  (find(dialog(host), String(fr.Merge))!.props?.onClick as () => void)();
+  await turns(10);
+  const [progress, result] = host.notices;
+  assert.deepEqual(progress.options, { message: "Empilement de mise au point — Préparation…", progress: 0 });
+  assert.deepEqual(result.options, { message: "Échec de l'empilement de mise au point : boom", tone: "error" });
+  ext.deactivate();
+});
+
+test("in the worker, a run's templates translate the steps and errors", () => {
+  const fr = locale("fr");
+  const templates = Object.fromEntries(MESSAGES.map((k) => [k, String(fr[k])]));
+  try {
+    setTemplates(templates);
+    assert.equal(say("Matching {done}/{total}", { done: 1, total: 3 }), "Correspondance 1/3");
+    setTranslation(null);
+    assert.equal(say("Matching {done}/{total}", { done: 1, total: 3 }), "Matching 1/3");
+  } finally {
+    setTranslation(null);
+  }
 });

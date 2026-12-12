@@ -700,6 +700,108 @@
     return seconds * (iso / 100) / (aperture * aperture);
   }
 
+  // src/messages.ts
+  var fill = (text, values) => text.replace(/\{(\w+)\}/g, (token, name) => values?.[name] === void 0 ? token : String(values[name]));
+  var english = (key, values) => fill(key, values);
+  var translate = english;
+  function say(key, values) {
+    return translate(key, values);
+  }
+  function setTemplates(table) {
+    translate = (key, values) => fill(table[key] ?? key, values);
+  }
+  var MODE_TEXT = {
+    focus: {
+      name: "Focus stack",
+      tooFew: "Select at least {count} photos for the focus stack.",
+      saved: "Focus stack saved as {filename}.",
+      failed: "Focus stack failed: {reason}",
+      tooBig: "This focus stack needs ~{size} MB of processing memory \u2014 beyond the engine's limit. Set Working resolution to {preset} (or lower) and try again.",
+      tooBigAtAny: "This focus stack needs ~{size} MB of processing memory \u2014 beyond the engine's limit. Select fewer photos or a lower Working resolution and try again.",
+      run: "Run the full-resolution focus stack",
+      runAfterFailure: "Run the full-resolution focus stack \u2014 it uses more resolution and can succeed where the preview failed"
+    },
+    hdr: {
+      name: "HDR merge",
+      tooFew: "Select at least {count} photos for the HDR merge.",
+      saved: "HDR merge saved as {filename}.",
+      failed: "HDR merge failed: {reason}",
+      tooBig: "This HDR merge needs ~{size} MB of processing memory \u2014 beyond the engine's limit. Set Working resolution to {preset} (or lower) and try again.",
+      tooBigAtAny: "This HDR merge needs ~{size} MB of processing memory \u2014 beyond the engine's limit. Select fewer photos or a lower Working resolution and try again.",
+      run: "Run the full-resolution HDR merge",
+      runAfterFailure: "Run the full-resolution HDR merge \u2014 it uses more resolution and can succeed where the preview failed"
+    },
+    pano: {
+      name: "Panorama",
+      tooFew: "Select at least {count} photos for the panorama.",
+      saved: "Panorama saved as {filename}.",
+      failed: "Panorama failed: {reason}",
+      tooBig: "This panorama needs ~{size} MB of processing memory \u2014 beyond the engine's limit. Set Working resolution to {preset} (or lower) and try again.",
+      tooBigAtAny: "This panorama needs ~{size} MB of processing memory \u2014 beyond the engine's limit. Select fewer photos or a lower Working resolution and try again.",
+      run: "Run the full-resolution panorama",
+      runAfterFailure: "Run the full-resolution panorama \u2014 it uses more resolution and can succeed where the preview failed"
+    }
+  };
+  var MESSAGES = [
+    // The run and the preview, on the main thread
+    "{mode} \u2014 {step}",
+    "Stacking Tools is already working on a merge.",
+    "Preparing\u2026",
+    "Rendering source photos\u2026",
+    "Rendering {done}/{total}",
+    "Rendering sources {done}/{total}\u2026",
+    "Preparing preview\u2026",
+    "Failed to save the result.",
+    "The processing worker failed to start.",
+    "{names} and {count} more",
+    "Could not render enough of the selected photos to merge: {rendered} of {total} rendered, and a merge needs at least {min}. Skipped: {names}.",
+    "Using {rendered} of {total} photos; could not render {names}.",
+    "The source photos have no writable folder handle. Open their folder in the Library, then try again.",
+    "Couldn't write {filename} to the source folder \u2014 it may be read-only (e.g. a memory card). {reason}",
+    // The worker's steps
+    "Loading image engine (first run)\u2026",
+    "Decoding sources\u2026",
+    "Decoding {done}/{total}",
+    "Encoding output\u2026",
+    "Done",
+    "Aligning and fusing\u2026",
+    "Some frames could not be auto-aligned \u2014 used as shot",
+    "{count} frame(s) couldn't be aligned \u2014 used as shot",
+    "Fusing frame {done}/{total}",
+    "Weighting frame {done}/{total}",
+    "Aligning exposures\u2026",
+    "Removing ghosts\u2026",
+    "Recovering radiance\u2026",
+    "Fusing exposures\u2026",
+    "Finishing\u2026",
+    "Detecting overlaps\u2026",
+    "Matching frames\u2026",
+    "Matching {done}/{total}",
+    "Refining alignment\u2026",
+    "Alignment is approximate \u2014 expect soft overlaps",
+    "Balancing exposure\u2026",
+    "Matching exposures\u2026",
+    "Finding seams\u2026",
+    "Blending {done}/{total}",
+    "Collapsing blend\u2026",
+    "Assembling\u2026",
+    // The worker's errors
+    "Ran out of processing memory. Lower the Working resolution in the Stacking panel (Output section) and try again.",
+    "Focus stacking needs at least 2 photos.",
+    "HDR merge needs at least 2 photos.",
+    "Panorama stitching needs at least 2 photos.",
+    "Couldn't find enough overlap between image {first} and {second}. Ensure the photos are in order and overlap by ~30%.",
+    "Couldn't find enough overlap between image {first} and {second}. Ensure the photos overlap by ~30% and are a single left-to-right row. Raising Feature matching may help low-texture scenes.",
+    "Stitch failed: degenerate alignment produced an invalid canvas.",
+    "Stitch failed: frames barely overlap vertically after alignment.",
+    "Panorama canvas would be {size} MP (limit {limit} MP). Lower the processing size or select fewer frames.",
+    "After alignment the panorama canvas is {size} MP \u2014 too large to blend in memory. Try the Feather blend, or a lower Working resolution.",
+    "After alignment the panorama canvas is {size} MP \u2014 too large to blend in memory. Lower the Working resolution and try again.",
+    "This panorama would be {width} px wide \u2014 too wide to blend even in strips. Lower the Working resolution or split the row.",
+    "This panorama would be ~{width} px wide \u2014 too wide to blend even in strips. Lower the Working resolution or split the row.",
+    ...Object.values(MODE_TEXT).flatMap((text) => Object.values(text))
+  ];
+
   // src/focus.ts
   function selectionEnergy(cv, band) {
     const sq = new cv.Mat();
@@ -875,7 +977,7 @@
       }
       freePyramid(pyr);
       if (covPyr) freePyramid(covPyr);
-      opts.onProgress?.(0.15 + 0.7 * ((k + 1) / order.length), `Fusing frame ${k + 1}/${n}`);
+      opts.onProgress?.(0.15 + 0.7 * ((k + 1) / order.length), say("Fusing frame {done}/{total}", { done: k + 1, total: n }));
       await tick();
     }
     const w3 = triple(cv, residualWeight);
@@ -888,7 +990,7 @@
     freeAll(...bestEnergy);
     aligner.dispose();
     if (anyWarn)
-      opts.onProgress?.(0.9, "Some frames could not be auto-aligned \u2014 used as shot");
+      opts.onProgress?.(0.9, say("Some frames could not be auto-aligned \u2014 used as shot"));
     return result;
   }
   var SMOOTH_WEIGHT_FLOOR = 1e-6;
@@ -930,7 +1032,7 @@
         cv.add(sumW, w, sumW);
       }
       freeAll(f32, coverage, gray, lap, energy, w, w3, contrib);
-      opts.onProgress?.(0.15 + 0.7 * ((k + 1) / n), `Weighting frame ${k + 1}/${n}`);
+      opts.onProgress?.(0.15 + 0.7 * ((k + 1) / n), say("Weighting frame {done}/{total}", { done: k + 1, total: n }));
       await tick();
     }
     const sumW3 = triple(cv, sumW);
@@ -939,12 +1041,12 @@
     freeAll(weightedSum, sumW, sumW3);
     aligner.dispose();
     if (anyWarn)
-      opts.onProgress?.(0.9, "Some frames could not be auto-aligned \u2014 used as shot");
+      opts.onProgress?.(0.9, say("Some frames could not be auto-aligned \u2014 used as shot"));
     return result;
   }
   async function focusStack(cv, getFrame, count, opts) {
-    if (count < 2) throw new Error("Focus stacking needs at least 2 photos.");
-    opts.onProgress?.(0.15, "Aligning and fusing\u2026");
+    if (count < 2) throw new Error(say("Focus stacking needs at least 2 photos."));
+    opts.onProgress?.(0.15, say("Aligning and fusing\u2026"));
     return opts.method === "smooth" ? fuseSmooth(cv, getFrame, count, opts) : fuseDetail(cv, getFrame, count, opts);
   }
 
@@ -1435,18 +1537,18 @@
     return out;
   }
   async function hdrMerge(cv, frames, opts) {
-    if (frames.length < 2) throw new Error("HDR merge needs at least 2 photos.");
+    if (frames.length < 2) throw new Error(say("HDR merge needs at least 2 photos."));
     const order = exposureOrder(cv, frames, opts.exposureTimes);
     const sorted = order.map((k) => frames[k]);
     const times = order.map((k) => opts.exposureTimes?.[k] ?? NaN);
     let aligned = null;
     if (opts.align) {
-      opts.onProgress?.(0.25, "Aligning exposures\u2026");
+      opts.onProgress?.(0.25, say("Aligning exposures\u2026"));
       await tick();
       aligned = alignExposures(
         cv,
         sorted,
-        (nWarn) => opts.onProgress?.(0.35, `${nWarn} frame(s) couldn't be aligned \u2014 used as shot`),
+        (nWarn) => opts.onProgress?.(0.35, say("{count} frame(s) couldn't be aligned \u2014 used as shot", { count: nWarn })),
         opts.release
       );
       if (opts.release) freeAll(...frames);
@@ -1455,7 +1557,7 @@
     let deghosted = null;
     const deghost = opts.deghost ?? "off";
     if (deghost !== "off") {
-      opts.onProgress?.(0.4, "Removing ghosts\u2026");
+      opts.onProgress?.(0.4, say("Removing ghosts\u2026"));
       await tick();
       deghosted = deghostFrames(cv, working, deghost);
       if (aligned || opts.release) freeAll(...working);
@@ -1464,7 +1566,7 @@
     }
     const haveTimes = times.every((t) => isFinite(t) && t > 0);
     const canRadiance = opts.method === "radiance" && haveTimes && isExposureBracket(times) && typeof cv.CalibrateDebevec === "function";
-    opts.onProgress?.(0.5, canRadiance ? "Recovering radiance\u2026" : "Fusing exposures\u2026");
+    opts.onProgress?.(0.5, canRadiance ? say("Recovering radiance\u2026") : say("Fusing exposures\u2026"));
     await tick();
     let result;
     try {
@@ -1474,7 +1576,7 @@
       if (deghosted) freeAll(...deghosted);
       if (opts.release) freeAll(...frames);
     }
-    opts.onProgress?.(0.9, "Finishing\u2026");
+    opts.onProgress?.(0.9, say("Finishing\u2026"));
     return result;
   }
 
@@ -2681,10 +2783,10 @@
   }
   async function stitchCylindrical(cv, sources, opts) {
     const n = sources.length;
-    if (n < 2) throw new Error("Panorama stitching needs at least 2 photos.");
+    if (n < 2) throw new Error(say("Panorama stitching needs at least 2 photos."));
     const progress = opts.onProgress ?? (() => {
     });
-    progress(0.16, "Matching frames\u2026");
+    progress(0.16, say("Matching frames\u2026"));
     const smalls = [];
     for (const s of sources) smalls.push(await s.decodeSmall(SMALL_EDGE));
     const smallScale = smalls[0].cols / sources[0].width;
@@ -2700,10 +2802,13 @@
         const mp = matchPairs(cv, grays[i], grays[i + 1], opts.nfeatures);
         if (!mp || mp.inliers < 12)
           throw new Error(
-            `Couldn't find enough overlap between image ${i + 1} and ${i + 2}. Ensure the photos overlap by ~30% and are a single left-to-right row. Raising Feature matching may help low-texture scenes.`
+            say(
+              "Couldn't find enough overlap between image {first} and {second}. Ensure the photos overlap by ~30% and are a single left-to-right row. Raising Feature matching may help low-texture scenes.",
+              { first: i + 1, second: i + 2 }
+            )
           );
         adjacent.push(mp);
-        progress(0.16 + 0.06 * ((i + 1) / (n - 1)), `Matching ${i + 1}/${n - 1}`);
+        progress(0.16 + 0.06 * ((i + 1) / (n - 1)), say("Matching {done}/{total}", { done: i + 1, total: n - 1 }));
         await tick();
       }
     } finally {
@@ -2749,7 +2854,7 @@
       }
       rInit.push(m3Mul(rInit[i], rel));
     }
-    progress(0.26, "Refining alignment\u2026");
+    progress(0.26, say("Refining alignment\u2026"));
     await tick();
     const capPts = (arr, max) => {
       if (arr.length <= max) return arr;
@@ -2789,7 +2894,7 @@
     const k1 = ba.k1;
     const k2 = ba.k2;
     let Rs = ba.R;
-    if (ba.rmse > 25) progress(0.3, "Alignment is approximate \u2014 expect soft overlaps");
+    if (ba.rmse > 25) progress(0.3, say("Alignment is approximate \u2014 expect soft overlaps"));
     if (opts.straighten) Rs = waveCorrect(Rs);
     const turned = sweepAcross(Rs);
     Rs = turned.Rs;
@@ -2853,8 +2958,8 @@
     const canvasW0 = Math.ceil(maxU - uOrigin0);
     const canvasH = bottom - top;
     if (canvasH < 32 || canvasW0 < 32)
-      throw new Error("Stitch failed: frames barely overlap vertically after alignment.");
-    progress(0.32, "Balancing exposure\u2026");
+      throw new Error(say("Stitch failed: frames barely overlap vertically after alignment."));
+    progress(0.32, say("Balancing exposure\u2026"));
     const LS = Math.min(1 / 8, Math.sqrt(4e6 / (canvasW0 * (maxV - vOrigin))));
     const lw = Math.max(16, Math.round(canvasW0 * LS));
     const lh = Math.max(16, Math.round((maxV - vOrigin) * LS));
@@ -2888,7 +2993,7 @@
       lowRadius.push(radius);
     }
     freeAll(...smalls);
-    progress(0.34, "Matching exposures\u2026");
+    progress(0.34, say("Matching exposures\u2026"));
     const expGamma = estimateExposureGamma(
       cv,
       lowWarps,
@@ -2928,7 +3033,7 @@
       lowWarps: correctedLow,
       lowCoverage
     });
-    progress(0.36, "Finding seams\u2026");
+    progress(0.36, say("Finding seams\u2026"));
     const feathers = lowCovs.map((c) => coverageWeight(cv, c));
     const seamW = opts.seams ? seamMasks(cv, lowWarps, lowCovs) : null;
     const seamCoarse = seamW ? blurRenormMasks(cv, seamW, lowCovs, lowWarps) : null;
@@ -2965,13 +3070,13 @@
     const plan = planStrips(canvasW, canvasH, opts.memoryBudget);
     if (!plan)
       throw new Error(
-        `This panorama would be ${canvasW} px wide \u2014 too wide to blend even in strips. Lower the Working resolution or split the row.`
+        say("This panorama would be {width} px wide \u2014 too wide to blend even in strips. Lower the Working resolution or split the row.", { width: canvasW })
       );
     const { strips, levels, margin } = plan;
     const xTrim = uOrigin - uOrigin0;
     for (let si = 0; si < strips.length; si++) {
       const strip = strips[si];
-      progress(0.4 + 0.5 * (si / strips.length), `Blending ${si + 1}/${strips.length}`);
+      progress(0.4 + 0.5 * (si / strips.length), say("Blending {done}/{total}", { done: si + 1, total: strips.length }));
       const y0 = strip.y + top - margin;
       const padded = strip.h + 2 * margin;
       const num = new Array(levels + 1).fill(null);
@@ -3085,7 +3190,7 @@
       await tick();
     }
     freeAll(...lowCovs, ...feathers, ...seamW ?? [], ...seamCoarse ?? []);
-    progress(0.92, "Assembling\u2026");
+    progress(0.92, say("Assembling\u2026"));
     return { canvasW, canvasH, quarterTurn: turned.quarterTurn };
   }
   function triple3(cv, m) {
@@ -3206,16 +3311,6 @@
     return out;
   }
 
-  // src/naming.ts
-  var MODE_NOUN = {
-    focus: "focus stack",
-    hdr: "HDR merge",
-    pano: "panorama"
-  };
-  function naturalCompare(a, b) {
-    return a.localeCompare(b, void 0, { numeric: true, sensitivity: "base" });
-  }
-
   // src/plan.ts
   var FEATURE_COUNTS = {
     normal: 4e3,
@@ -3275,7 +3370,9 @@
       return {
         ok: false,
         estimatedBytes: minStripBytes,
-        reason: `This panorama would be ~${Math.round(canvasW)} px wide \u2014 too wide to blend even in strips. Lower the Working resolution or split the row.`
+        reason: say("This panorama would be ~{width} px wide \u2014 too wide to blend even in strips. Lower the Working resolution or split the row.", {
+          width: Math.round(canvasW)
+        })
       };
     }
     const estimatedBytes = estimateBytes(mode, frames, capLongEdge, panoBlend);
@@ -3285,7 +3382,7 @@
     return {
       ok: false,
       estimatedBytes,
-      reason: `This ${MODE_NOUN[mode]} needs ~${need} MB of processing memory \u2014 beyond the engine's limit. ` + (suggestion ? `Set Working resolution to ${suggestion.label} (or lower) and try again.` : `Select fewer photos or a lower Working resolution and try again.`)
+      reason: suggestion ? say(MODE_TEXT[mode].tooBig, { size: need, preset: suggestion.label }) : say(MODE_TEXT[mode].tooBigAtAny, { size: need })
     };
   }
 
@@ -3448,8 +3545,8 @@
   }
   async function stitchPanorama(cv, frames, opts) {
     const n = frames.length;
-    if (n < 2) throw new Error("Panorama stitching needs at least 2 photos.");
-    opts.onProgress?.(0.15, "Detecting overlaps\u2026");
+    if (n < 2) throw new Error(say("Panorama stitching needs at least 2 photos."));
+    opts.onProgress?.(0.15, say("Detecting overlaps\u2026"));
     const grays = frames.map((f) => {
       const gray = toGray(cv, f);
       const norm = normalizeForFeatures(cv, gray);
@@ -3465,13 +3562,16 @@
         if (!homo || homo.inliers < 20) {
           if (homo) homo.H.delete();
           throw new Error(
-            `Couldn't find enough overlap between image ${i + 1} and ${i + 2}. Ensure the photos are in order and overlap by ~30%.`
+            say("Couldn't find enough overlap between image {first} and {second}. Ensure the photos are in order and overlap by ~30%.", {
+              first: i + 1,
+              second: i + 2
+            })
           );
         }
         const next = matmul3(cv, cumulative[i], homo.H);
         homo.H.delete();
         cumulative.push(next);
-        opts.onProgress?.(0.15 + 0.15 * ((i + 1) / (n - 1)), `Matching ${i + 1}/${n - 1}`);
+        opts.onProgress?.(0.15 + 0.15 * ((i + 1) / (n - 1)), say("Matching {done}/{total}", { done: i + 1, total: n - 1 }));
         await tick();
       }
     } finally {
@@ -3495,12 +3595,15 @@
     const canvasH = Math.ceil(maxY - minY);
     if (!isFinite(canvasW) || !isFinite(canvasH) || canvasW < 1 || canvasH < 1) {
       freeAll(...href);
-      throw new Error("Stitch failed: degenerate alignment produced an invalid canvas.");
+      throw new Error(say("Stitch failed: degenerate alignment produced an invalid canvas."));
     }
     if (canvasW * canvasH / 1e6 > opts.maxCanvasMP) {
       freeAll(...href);
       throw new Error(
-        `Panorama canvas would be ${(canvasW * canvasH / 1e6).toFixed(0)} MP (limit ${opts.maxCanvasMP} MP). Lower the processing size or select fewer frames.`
+        say("Panorama canvas would be {size} MP (limit {limit} MP). Lower the processing size or select fewer frames.", {
+          size: (canvasW * canvasH / 1e6).toFixed(0),
+          limit: opts.maxCanvasMP
+        })
       );
     }
     if (opts.memoryBudget) {
@@ -3511,7 +3614,7 @@
         freeAll(...href);
         const mp = (canvasPx / 1e6).toFixed(0);
         throw new Error(
-          `After alignment the panorama canvas is ${mp} MP \u2014 too large to blend in memory. ` + (opts.blend === "multiband" ? `Try the Feather blend, or a lower Working resolution.` : `Lower the Working resolution and try again.`)
+          opts.blend === "multiband" ? say("After alignment the panorama canvas is {size} MP \u2014 too large to blend in memory. Try the Feather blend, or a lower Working resolution.", { size: mp }) : say("After alignment the panorama canvas is {size} MP \u2014 too large to blend in memory. Lower the Working resolution and try again.", { size: mp })
         );
       }
     }
@@ -3612,13 +3715,13 @@
       }
       freeAll(warped, weight);
       if (coarseW !== weight) coarseW.delete();
-      opts.onProgress?.(0.35 + 0.5 * ((j + 1) / n), `Blending ${j + 1}/${n}`);
+      opts.onProgress?.(0.35 + 0.5 * ((j + 1) / n), say("Blending {done}/{total}", { done: j + 1, total: n }));
       await tick();
     }
     if (seamWeights) freeAll(...seamWeights);
     if (seamCoarseW) freeAll(...seamCoarseW);
     freeAll(...warpMats);
-    opts.onProgress?.(0.9, "Collapsing blend\u2026");
+    opts.onProgress?.(0.9, say("Collapsing blend\u2026"));
     await tick();
     let blended;
     if (useMB) {
@@ -3644,6 +3747,11 @@
     return cropped;
   }
 
+  // src/naming.ts
+  function naturalCompare(a, b) {
+    return a.localeCompare(b, void 0, { numeric: true, sensitivity: "base" });
+  }
+
   // src/pipeline.ts
   async function decodeOne(cv, input, cap, matchW = 0, matchH = 0) {
     const mat = await loadFrame16(cv, input.blob, cap);
@@ -3662,7 +3770,7 @@
       frames.push(
         await decodeOne(cv, inputs[i], cap, matchTo?.cols ?? 0, matchTo?.rows ?? 0)
       );
-      onProgress(0.02 + 0.1 * ((i + 1) / inputs.length), `Decoding ${i + 1}/${inputs.length}`);
+      onProgress(0.02 + 0.1 * ((i + 1) / inputs.length), say("Decoding {done}/{total}", { done: i + 1, total: inputs.length }));
       await tick();
     }
     return frames;
@@ -3702,7 +3810,7 @@
         emitStrip: io.emitStrip,
         onProgress: stageProgress
       });
-      onProgress(1, "Done");
+      onProgress(1, say("Done"));
       return { kind: "strips", width: canvasW, height: canvasH, quarterTurn };
     }
     let hero;
@@ -3724,7 +3832,7 @@
         onProgress: stageProgress
       });
     } else {
-      onProgress(0.02, "Decoding sources\u2026");
+      onProgress(0.02, say("Decoding sources\u2026"));
       const frames = await decodeFrames(cv, ordered, opts.mode, opts.processingLongEdge, onProgress);
       try {
         if (opts.mode === "hdr") {
@@ -3761,14 +3869,14 @@
         freeAll(...frames);
       }
     }
-    onProgress(0.92, "Encoding output\u2026");
+    onProgress(0.92, say("Encoding output\u2026"));
     await tick();
     const width = hero.cols;
     const height = hero.rows;
     const blob = await encodeOutput(cv, hero, opts.output, opts.jpegQuality);
     const thumbnail = await makeThumbnailBlob(cv, hero);
     hero.delete();
-    onProgress(1, "Done");
+    onProgress(1, say("Done"));
     return { blob, width, height, format: opts.output, thumbnail };
   }
 
@@ -3814,7 +3922,6 @@
     });
     return cvPromise;
   }
-  var OOM_HINT = "Ran out of processing memory. Lower the Working resolution in the Stacking panel (Output section) and try again.";
   function describeError(err) {
     let msg;
     if (typeof err === "number") {
@@ -3831,7 +3938,7 @@
       msg = err?.message ?? String(err);
     }
     if (/insufficient memory|outofmemory|failed to allocate|cannot enlarge memory|out of memory|aborted/i.test(msg))
-      return OOM_HINT;
+      return say("Ran out of processing memory. Lower the Working resolution in the Stacking panel (Output section) and try again.");
     return msg;
   }
   function makeIO(cv) {
@@ -3863,9 +3970,10 @@
   self.onmessage = async (e) => {
     const m = e.data;
     if (!m || m.type !== "run") return;
+    setTemplates(m.messages);
     const progress = (frac, msg) => postMessage({ type: "progress", frac, msg });
     try {
-      if (!cvPromise) progress(0, "Loading image engine (first run)\u2026");
+      if (!cvPromise) progress(0, say("Loading image engine (first run)\u2026"));
       const cv = await ensureCV(m.vendorUrl);
       const result = await runStack(cv, m.inputs, m.opts, progress, makeIO(cv));
       if ("kind" in result) {
