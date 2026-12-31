@@ -74,6 +74,44 @@ test("summarizeRenders shortens a long list of skipped frames", () => {
   assert.match(s.note ?? "", /IMG_1\.jpg, IMG_2\.jpg, IMG_3\.jpg and 2 more/);
 });
 
+test("summarizeRenders says why a frame didn't render, once for frames that share the reason", () => {
+  const selected = sel(5);
+  const why = "There isn't enough memory.";
+  const rendered = selected.map((p, i) => (i < 2 ? { ...render(p.id, false), failure: why } : render(p.id)));
+  assert.equal(summarizeRenders(selected, rendered).note, `Using 3 of 5 photos; could not render IMG_1.jpg, IMG_2.jpg. ${why}`);
+
+  const s = summarizeRenders(sel(2), rendered.slice(0, 2));
+  assert.match(s.error ?? "", /needs at least 2\. Skipped: IMG_1\.jpg, IMG_2\.jpg\. There isn't enough memory\.$/);
+});
+
+test("summarizeRenders names the frames that weren't made from the whole photo", () => {
+  const selected = sel(5);
+  const used = ["preview", "decoder", "smaller", "incomplete", undefined];
+  const s = summarizeRenders(selected, selected.map((p, i) => ({ ...render(p.id), standIn: used[i] })));
+  assert.equal(s.usable.length, 5);
+  assert.equal(
+    s.note,
+    [
+      "Used the camera's preview, as Safelight can't open the RAW yet: IMG_1.jpg.",
+      "Used a backup decoder, as the usual one failed, so colours and detail may differ: IMG_2.jpg.",
+      "Used a smaller version, as the whole photo is too large for this computer: IMG_3.jpg.",
+      "Used what could be read, as the file is cut short on disk: IMG_4.jpg.",
+    ].join(" "),
+  );
+});
+
+test("summarizeRenders says both when a frame is missing and another is a stand-in", () => {
+  const selected = sel(3);
+  const s = summarizeRenders(selected, [render("p0"), { ...render("p1"), standIn: "preview" }, render("p2", false)]);
+  assert.match(s.note ?? "", /could not render IMG_3\.jpg\. Used the camera's preview.*: IMG_2\.jpg\.$/);
+});
+
+test("summarizeRenders still names a frame made in a way it has no words for", () => {
+  const selected = sel(2);
+  const s = summarizeRenders(selected, [render("p0"), { ...render("p1"), standIn: "something-new" }]);
+  assert.equal(s.note, "Not made from the whole photo: IMG_2.jpg.");
+});
+
 test("longEdgeForPreset maps presets, defaults to full (0)", () => {
   assert.equal(longEdgeForPreset("full"), 0);
   assert.equal(longEdgeForPreset("4000"), 4000);

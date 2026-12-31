@@ -83,6 +83,11 @@ export const MESSAGES: readonly string[] = [
   "{names} and {count} more",
   "Could not render enough of the selected photos to merge: {rendered} of {total} rendered, and a merge needs at least {min}. Skipped: {names}.",
   "Using {rendered} of {total} photos; could not render {names}.",
+  "Used the camera's preview, as Safelight can't open the RAW yet: {names}.",
+  "Used a backup decoder, as the usual one failed, so colours and detail may differ: {names}.",
+  "Used a smaller version, as the whole photo is too large for this computer: {names}.",
+  "Used what could be read, as the file is cut short on disk: {names}.",
+  "Not made from the whole photo: {names}.",
   "The source photos have no writable folder handle. Open their folder in the Library, then try again.",
   "Couldn't write {filename} to the source folder — it may be read-only (e.g. a memory card). {reason}",
   // The worker's steps

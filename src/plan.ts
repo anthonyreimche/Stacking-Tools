@@ -116,6 +116,25 @@ function nameList(names: string[]): string {
 export interface RenderedSource {
   photo: { id: string };
   blob: Blob | null;
+  /** Why there is no image, in Safelight's words. */
+  failure?: string;
+  /** What the image was made from, when that isn't the whole photo. */
+  standIn?: string;
+}
+
+function standInNote(kind: string, names: string): string {
+  switch (kind) {
+    case "preview":
+      return say("Used the camera's preview, as Safelight can't open the RAW yet: {names}.", { names });
+    case "decoder":
+      return say("Used a backup decoder, as the usual one failed, so colours and detail may differ: {names}.", { names });
+    case "smaller":
+      return say("Used a smaller version, as the whole photo is too large for this computer: {names}.", { names });
+    case "incomplete":
+      return say("Used what could be read, as the file is cut short on disk: {names}.", { names });
+    default:
+      return say("Not made from the whole photo: {names}.", { names });
+  }
 }
 
 export interface RenderSummary<R extends RenderedSource> {
@@ -125,7 +144,8 @@ export interface RenderSummary<R extends RenderedSource> {
   skipped: string[];
   /** Why the merge can't go ahead, when too few frames remain. */
   error: string | null;
-  /** What the user should hear about a merge that goes ahead without some frames. */
+  /** What the user should hear about a merge that goes ahead without some
+   *  frames, or with some that weren't made from the whole photo. */
   note: string | null;
 }
 
@@ -139,30 +159,31 @@ export function summarizeRenders<R extends RenderedSource>(
   const usable = rendered.filter((r): r is R & { blob: Blob } => r.blob !== null);
   const have = new Set(usable.map((r) => r.photo.id));
   const skipped = selected.filter((p) => !have.has(p.id)).map((p) => p.filename);
+  const reasons = [...new Set(rendered.flatMap((r) => (r.blob === null && r.failure ? [r.failure] : [])))];
   if (usable.length < MIN_FRAMES) {
     return {
       usable,
       skipped,
-      error: say(
-        "Could not render enough of the selected photos to merge: {rendered} of {total} rendered, and a merge needs at least {min}. Skipped: {names}.",
-        { rendered: usable.length, total: selected.length, min: MIN_FRAMES, names: nameList(skipped) },
-      ),
+      error: [
+        say(
+          "Could not render enough of the selected photos to merge: {rendered} of {total} rendered, and a merge needs at least {min}. Skipped: {names}.",
+          { rendered: usable.length, total: selected.length, min: MIN_FRAMES, names: nameList(skipped) },
+        ),
+        ...reasons,
+      ].join(" "),
       note: null,
     };
   }
-  return {
-    usable,
-    skipped,
-    error: null,
-    note:
-      skipped.length > 0
-        ? say("Using {rendered} of {total} photos; could not render {names}.", {
-            rendered: usable.length,
-            total: selected.length,
-            names: nameList(skipped),
-          })
-        : null,
-  };
+  const notes: string[] = [];
+  if (skipped.length > 0) {
+    const counts = { rendered: usable.length, total: selected.length, names: nameList(skipped) };
+    notes.push(say("Using {rendered} of {total} photos; could not render {names}.", counts), ...reasons);
+  }
+  const madeFrom = new Map(usable.map((r) => [r.photo.id, r.standIn]));
+  for (const kind of new Set(madeFrom.values())) {
+    if (kind) notes.push(standInNote(kind, nameList(selected.filter((p) => madeFrom.get(p.id) === kind).map((p) => p.filename))));
+  }
+  return { usable, skipped, error: null, note: notes.length > 0 ? notes.join(" ") : null };
 }
 
 /** The worker's view of each usable render: only cloneable fields, the shutter

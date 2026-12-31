@@ -190,6 +190,11 @@ var MESSAGES = [
   "{names} and {count} more",
   "Could not render enough of the selected photos to merge: {rendered} of {total} rendered, and a merge needs at least {min}. Skipped: {names}.",
   "Using {rendered} of {total} photos; could not render {names}.",
+  "Used the camera's preview, as Safelight can't open the RAW yet: {names}.",
+  "Used a backup decoder, as the usual one failed, so colours and detail may differ: {names}.",
+  "Used a smaller version, as the whole photo is too large for this computer: {names}.",
+  "Used what could be read, as the file is cut short on disk: {names}.",
+  "Not made from the whole photo: {names}.",
   "The source photos have no writable folder handle. Open their folder in the Library, then try again.",
   "Couldn't write {filename} to the source folder \u2014 it may be read-only (e.g. a memory card). {reason}",
   // The worker's steps
@@ -370,31 +375,49 @@ function nameList(names) {
   if (names.length <= NAMED_SKIPS) return names.join(", ");
   return say("{names} and {count} more", { names: names.slice(0, NAMED_SKIPS).join(", "), count: names.length - NAMED_SKIPS });
 }
+function standInNote(kind, names) {
+  switch (kind) {
+    case "preview":
+      return say("Used the camera's preview, as Safelight can't open the RAW yet: {names}.", { names });
+    case "decoder":
+      return say("Used a backup decoder, as the usual one failed, so colours and detail may differ: {names}.", { names });
+    case "smaller":
+      return say("Used a smaller version, as the whole photo is too large for this computer: {names}.", { names });
+    case "incomplete":
+      return say("Used what could be read, as the file is cut short on disk: {names}.", { names });
+    default:
+      return say("Not made from the whole photo: {names}.", { names });
+  }
+}
 function summarizeRenders(selected, rendered) {
   const usable = rendered.filter((r) => r.blob !== null);
   const have = new Set(usable.map((r) => r.photo.id));
   const skipped = selected.filter((p) => !have.has(p.id)).map((p) => p.filename);
+  const reasons = [...new Set(rendered.flatMap((r) => r.blob === null && r.failure ? [r.failure] : []))];
   if (usable.length < MIN_FRAMES) {
     return {
       usable,
       skipped,
-      error: say(
-        "Could not render enough of the selected photos to merge: {rendered} of {total} rendered, and a merge needs at least {min}. Skipped: {names}.",
-        { rendered: usable.length, total: selected.length, min: MIN_FRAMES, names: nameList(skipped) }
-      ),
+      error: [
+        say(
+          "Could not render enough of the selected photos to merge: {rendered} of {total} rendered, and a merge needs at least {min}. Skipped: {names}.",
+          { rendered: usable.length, total: selected.length, min: MIN_FRAMES, names: nameList(skipped) }
+        ),
+        ...reasons
+      ].join(" "),
       note: null
     };
   }
-  return {
-    usable,
-    skipped,
-    error: null,
-    note: skipped.length > 0 ? say("Using {rendered} of {total} photos; could not render {names}.", {
-      rendered: usable.length,
-      total: selected.length,
-      names: nameList(skipped)
-    }) : null
-  };
+  const notes = [];
+  if (skipped.length > 0) {
+    const counts = { rendered: usable.length, total: selected.length, names: nameList(skipped) };
+    notes.push(say("Using {rendered} of {total} photos; could not render {names}.", counts), ...reasons);
+  }
+  const madeFrom = new Map(usable.map((r) => [r.photo.id, r.standIn]));
+  for (const kind of new Set(madeFrom.values())) {
+    if (kind) notes.push(standInNote(kind, nameList(selected.filter((p) => madeFrom.get(p.id) === kind).map((p) => p.filename))));
+  }
+  return { usable, skipped, error: null, note: notes.length > 0 ? notes.join(" ") : null };
 }
 function stackInputs(usable, shutterSeconds) {
   return usable.map((r) => ({

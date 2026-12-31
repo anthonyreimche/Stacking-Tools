@@ -123,6 +123,9 @@ Tips:
   default. Full resolution is available, but the engine has a fixed memory ceiling; a
   run that can't fit is refused up front with a suggested setting rather than failing
   minutes in.
+- When a frame can't be rendered, or isn't made from the whole photo (the camera's
+  preview of a RAW Safelight can't open yet, say), the merge window and the notice at
+  the end name it and say why.
 
 ## Options
 
