@@ -6,6 +6,8 @@ photos, pick a mode, and get one combined image written back to your library as 
 16-bit TIFF (or PNG / JPEG). Everything runs on your machine — a bundled build of
 OpenCV does the alignment and blending; nothing is uploaded.
 
+![Five tall photos of a city at night are picked, Merge and Panorama are chosen, and the preview shows them as one wide picture.](media/clip-panorama.webp)
+
 ## What it does
 
 - **Focus stacking** — combine frames focused at different distances into one
